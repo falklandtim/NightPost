@@ -263,8 +263,16 @@ fn swipe_quick_actions_and_composer_window() {
     assert_eq!(phase(&h), None, "a click shuts an open row");
     assert!(h.state().open.is_none(), "the click that shut it doesn't open the conversation");
 
-    // A full drag to the right: archive, once the row has slid out.
+    // A drag that used to archive now only opens the buttons: past them
+    // the row resists, so binning or archiving takes a deliberate pull.
     drag(&mut h, start, 340.0);
+    h.run_steps(4);
+    assert_eq!(h.state().rows.len(), before, "a 340-point drag no longer archives");
+    assert_eq!(phase(&h), Some(SwipePhase::Open));
+    click(&mut h, start + egui::vec2(200.0, 0.0));
+
+    // A long drag to the right: archive, once the row has slid out.
+    drag(&mut h, start, 700.0);
     h.run_steps(4);
     assert_eq!(h.state().rows.len(), before - 1, "a full swipe should archive");
     assert!(h.state().rows.iter().all(|r| r.t.thread_key != first));

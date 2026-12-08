@@ -19,7 +19,7 @@ Almost everything can be undone: press ⌘ Z, or click **Undo** on the message t
 Swipe a conversation sideways with two fingers on a trackpad, or drag it sideways with the mouse.
 
 - **A short swipe** opens the row on its buttons. Click one, or click anywhere else to close the row again.
-- **A full swipe**, more than about half the row, does the first button straight away.
+- **A full swipe** does the first button straight away. Once the buttons are showing, the row resists: keep pulling until it has gone well over half way across. A quick flick only opens the buttons.
 
 Unless you change them:
 

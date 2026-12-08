@@ -2,7 +2,8 @@
 //!
 //! A short swipe springs back. A medium one leaves the row open on its
 //! buttons (up to three a side, chosen in Preferences → Swipe actions), and
-//! a long one runs the first button's action. Two-finger trackpad swipes
+//! a long one runs the first button's action. Past the buttons the row
+//! resists ([`pull`]), so a full swipe takes a deliberate pull. Two-finger trackpad swipes
 //! arrive as horizontal scroll with no "fingers lifted" event, so a pause of
 //! [`RELEASE_AFTER`] counts as letting go.
 //!
@@ -98,9 +99,33 @@ pub(super) fn open_width(n: usize) -> f32 {
 }
 
 /// How far a swipe must go to run the first action: past the open buttons
-/// with room to spare, and over half the row.
+/// with room to spare, and well over half the row. With [`pull`]'s
+/// resistance, that's a long, deliberate pull: Tim found deleting by swipe
+/// far too easy at 55% with no resistance.
 pub(super) fn full_at(width: f32, n: usize) -> f32 {
-    (width * 0.55).max(open_width(n) + 48.0)
+    (width * 0.6).max(open_width(n) + 48.0)
+}
+
+/// How far the row moves, per point the fingers travel, once its buttons
+/// are fully showing.
+const RESIST: f32 = 0.35;
+
+/// Move a swipe at `target` on by `delta` points of finger travel, with
+/// `n` buttons on the side it's heading for. Within the buttons, and going
+/// back, the row follows 1:1; past them it resists ([`RESIST`]).
+///
+/// egui doesn't say whether trackpad scrolling comes from the fingers or
+/// from momentum after they lift, so without this a quick flick carried the
+/// row past [`full_at`] and binned the email with very little movement.
+pub(super) fn pull(target: f32, delta: f32, n: usize) -> f32 {
+    let next = target + delta;
+    let free = open_width(n);
+    let outward = next.abs() > target.abs() && (target == 0.0 || next.signum() == target.signum());
+    if !outward || next.abs() <= free {
+        return next;
+    }
+    let from = target.abs().max(free);
+    next.signum() * (from + (next.abs() - from) * RESIST)
 }
 
 /// What letting go at `offset` does, with `n` buttons on that side.
@@ -253,7 +278,7 @@ impl NightPostApp {
         let mut commit = None;
         match s.phase {
             SwipePhase::Trackpad if wheel.x != 0.0 => {
-                s.target += wheel.x;
+                s.target = pull(s.target, wheel.x, side_actions(&settings, s.target + wheel.x).len());
                 s.last = now;
             }
             SwipePhase::Trackpad if now.duration_since(s.last) > RELEASE_AFTER => s.phase = SwipePhase::Released,
@@ -321,13 +346,14 @@ impl NightPostApp {
     /// row moved sideways.
     pub(super) fn swipe_input(&mut self, ui: &egui::Ui, resp: &egui::Response, t: &ThreadSummary, wheel: egui::Vec2, fresh_gesture: bool) -> f32 {
         let mine = self.swipe.as_ref().is_some_and(|s| s.is(t));
+        let settings = self.list_settings;
         // Another row's swipe that has finished moving can give way.
         let idle = self.swipe.as_ref().is_none_or(|s| matches!(s.phase, SwipePhase::Open | SwipePhase::Settling));
         if resp.contains_pointer() && fresh_gesture && wheel.x.abs() > wheel.y.abs() && wheel.x.abs() > 0.5 {
             match &mut self.swipe {
                 Some(s) if mine && idle => {
                     s.phase = SwipePhase::Trackpad;
-                    s.target += wheel.x;
+                    s.target = pull(s.target, wheel.x, side_actions(&settings, s.target + wheel.x).len());
                     s.last = Instant::now();
                     s.tapped_shut = false;
                 }
@@ -352,7 +378,7 @@ impl NightPostApp {
                 Some(_) if mine && into_sidebar => pick_up(self),
                 Some(s) if mine && s.phase != SwipePhase::Leaving => {
                     s.phase = SwipePhase::Drag;
-                    s.target += dx;
+                    s.target = pull(s.target, dx, side_actions(&settings, s.target + dx).len());
                     s.tapped_shut = false;
                 }
                 _ if idle && !mine && moved.length() >= 6.0 && moved.y.abs() > moved.x.abs() => pick_up(self),
@@ -478,6 +504,36 @@ mod tests {
         assert_eq!(release(400.0, 0, w), Release::Close, "a side that's off never acts");
         // A full swipe always needs more than the open buttons take.
         assert!(full_at(300.0, 3) > open_width(3));
+    }
+
+    /// Past the open buttons the row resists, so a quick flick (whose
+    /// momentum the trackpad keeps sending after the fingers lift) can't run
+    /// a full swipe with little movement. Within the buttons it moves 1:1.
+    #[test]
+    fn pulling_past_the_buttons_meets_resistance() {
+        let free = open_width(3);
+        assert_eq!(pull(0.0, -100.0, 3), -100.0, "opening the buttons is 1:1");
+        let past = pull(-free, -100.0, 3);
+        assert!(past > -free - 50.0 && past < -free, "{past}");
+        assert_eq!(pull(-300.0, 50.0, 3), -250.0, "going back is 1:1");
+        // Crossing the edge of the buttons in one step: only the part past it resists.
+        let crossed = pull(-free + 10.0, -110.0, 3);
+        assert!((crossed - (-free - 100.0 * RESIST)).abs() < 0.01, "{crossed}");
+    }
+
+    /// How far the fingers must travel for a full swipe, for a list of a
+    /// usual width: much further than before (282 and 275 points).
+    #[test]
+    fn a_full_swipe_takes_a_long_pull() {
+        let w = 500.0;
+        for (n, before) in [(3, 282.0), (2, 275.0)] {
+            let (mut at, mut travel) = (0.0_f32, 0.0_f32);
+            while release(at, n, w) != Release::Full {
+                at = pull(at, -4.0, n);
+                travel += 4.0;
+            }
+            assert!(travel > before * 1.4, "{n} buttons: {travel} points of travel");
+        }
     }
 
     /// The jerkiness fix: the same time passing moves the row the same
