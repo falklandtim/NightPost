@@ -3,8 +3,9 @@
 // Core calls block (the database, and for actions and sync the network), so
 // each runs on a background task and the result comes back to the main
 // actor. Actions update the list at once (the row goes, the dot clears),
-// then the core changes the server; on failure the list is reloaded and the
-// error shown, so what's on screen never lies for long.
+// then the core changes the server; a row that went stays out of reloads
+// until its action is done (`leaving`). On failure the list is reloaded and
+// the error shown, so what's on screen never lies for long.
 
 import Foundation
 import Observation
@@ -34,6 +35,13 @@ final class MailModel {
     #if DEBUG
     private let launched = Date()
     #endif
+    /// Conversations an action is taking out of the list, with how many
+    /// such actions are running. They stay out until it's done: a move only
+    /// changes the database once the server agrees, and a snooze can be
+    /// undone for a moment by a sync running alongside, so a reload meanwhile
+    /// (the sync's, every few seconds, or another action's) flashed them
+    /// back. The desktop keeps them out the same way (its `hiding`).
+    private var leaving: [String: Int] = [:]
     /// The demo accounts: seeded locally, never on the network.
     private(set) var isDemo = false
 
@@ -119,7 +127,7 @@ final class MailModel {
             accounts = a
             // Another list may have been picked meanwhile; keep the newest.
             if box == mailbox && folder == self.folder && search == self.search && shown == tabsShown && wanted == (shown ? tab : nil) {
-                rows = r
+                rows = r.filter { leaving[key($0.accountId, $0.threadKey)] == nil }
                 tabs = t
                 #if DEBUG
                 // UI tests: an account's first sync, when the tabs arrive
@@ -280,19 +288,16 @@ final class MailModel {
     // MARK: Actions on a conversation
 
     func archive(_ t: ThreadRow) async {
-        drop(t)
-        await act { try $0.archive(accountId: t.accountId, threadKey: t.threadKey) }
+        await act(removing: t) { try $0.archive(accountId: t.accountId, threadKey: t.threadKey) }
     }
 
     func trash(_ t: ThreadRow) async {
-        drop(t)
-        await act { try $0.trash(accountId: t.accountId, threadKey: t.threadKey) }
+        await act(removing: t) { try $0.trash(accountId: t.accountId, threadKey: t.threadKey) }
     }
 
     /// Report as spam: into the account's Spam folder.
     func spam(_ t: ThreadRow) async {
-        drop(t)
-        await act { try $0.spam(accountId: t.accountId, threadKey: t.threadKey) }
+        await act(removing: t) { try $0.spam(accountId: t.accountId, threadKey: t.threadKey) }
     }
 
     /// Reply to the newest email in `t` (the Reply swipe).
@@ -302,13 +307,11 @@ final class MailModel {
     }
 
     func snooze(_ t: ThreadRow, until: Date) async {
-        drop(t)
-        await act { try $0.snooze(accountId: t.accountId, threadKey: t.threadKey, until: Int64(until.timeIntervalSince1970)) }
+        await act(removing: t) { try $0.snooze(accountId: t.accountId, threadKey: t.threadKey, until: Int64(until.timeIntervalSince1970)) }
     }
 
     func unsnooze(_ t: ThreadRow) async {
-        drop(t)
-        await act { try $0.unsnooze(accountId: t.accountId, threadKey: t.threadKey) }
+        await act(removing: t) { try $0.unsnooze(accountId: t.accountId, threadKey: t.threadKey) }
     }
 
     func setRead(_ t: ThreadRow, _ read: Bool) async {
@@ -343,16 +346,14 @@ final class MailModel {
     /// Inbox). In a folder, only out of that folder, as on the desktop.
     func move(_ t: ThreadRow, to f: FolderInfo) async {
         guard f.id != folder?.id else { return }
-        drop(t)
         let from = folder?.id
-        await act { try $0.moveToFolder(accountId: t.accountId, threadKey: t.threadKey, folderId: f.id, fromFolderId: from) }
+        await act(removing: t) { try $0.moveToFolder(accountId: t.accountId, threadKey: t.threadKey, folderId: f.id, fromFolderId: from) }
     }
 
     /// Add a label, or take it off.
     func setLabel(_ t: ThreadRow, _ f: FolderInfo, on: Bool) async {
         // Taking off the label being looked at takes it out of this list.
-        if !on && f.id == folder?.id { drop(t) }
-        await act { try $0.setLabel(accountId: t.accountId, threadKey: t.threadKey, folderId: f.id, on: on) }
+        await act(removing: !on && f.id == folder?.id ? t : nil) { try $0.setLabel(accountId: t.accountId, threadKey: t.threadKey, folderId: f.id, on: on) }
     }
 
     /// Make a folder (a label on Gmail), or find the one called that.
@@ -368,8 +369,8 @@ final class MailModel {
 
     /// Put a conversation in a tab (`nil`: sort it like the rest).
     func putInTab(_ t: ThreadRow, _ c: UInt8?) async {
-        if tabsShown, let tab, tab != c { drop(t) }
-        await act { try $0.putInTab(accountId: t.accountId, threadKey: t.threadKey, category: c) }
+        let leaves = tabsShown && tab != nil && tab != c
+        await act(removing: leaves ? t : nil) { try $0.putInTab(accountId: t.accountId, threadKey: t.threadKey, category: c) }
     }
 
     /// Always put a sender's mail in a tab (`nil`: sort it automatically).
@@ -515,8 +516,9 @@ final class MailModel {
 
     // MARK: Helpers
 
-    private func drop(_ t: ThreadRow) {
-        rows.removeAll { $0.accountId == t.accountId && $0.threadKey == t.threadKey }
+    /// The key `leaving` knows a conversation by.
+    private func key(_ accountId: Int64, _ threadKey: String) -> String {
+        "\(accountId) \(threadKey)"
     }
 
     private func change(_ t: ThreadRow, _ edit: (inout ThreadRow) -> Void) {
@@ -526,12 +528,31 @@ final class MailModel {
     }
 
     /// Run an action in the core, then reload so the list matches it.
-    private func act(_ work: @escaping @Sendable (Mail) throws -> Void) async {
+    /// With `removing`, that conversation leaves the list at once and is
+    /// kept out of it (`leaving`) until the action is done; if it fails,
+    /// the reload brings it back with the error.
+    private func act(removing t: ThreadRow? = nil, _ work: @escaping @Sendable (Mail) throws -> Void) async {
         guard let mail else { return }
+        let k = t.map { key($0.accountId, $0.threadKey) }
+        if let k {
+            leaving[k, default: 0] += 1
+            rows.removeAll { key($0.accountId, $0.threadKey) == k }
+        }
+        #if DEBUG
+        // UI tests: an action as slow as one on a real server, which the
+        // demo's (instant, local) aren't.
+        if ProcessInfo.processInfo.arguments.contains("-slowactions") {
+            try? await Task.sleep(for: .seconds(4))
+        }
+        #endif
         do {
             try await background { try work(mail) }
         } catch {
             show(error)
+        }
+        if let k {
+            leaving[k, default: 1] -= 1
+            if leaving[k] == 0 { leaving[k] = nil }
         }
         await reload()
     }
