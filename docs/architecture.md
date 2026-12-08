@@ -22,7 +22,8 @@ nightpost (binary)
 ├── prefs.rs, onboarding.rs, avatars.rs, contacts.rs, attachments.rs, …
 └── uses nightpost-core
         ├── store/         SQLite: accounts, folders, mail, snoozes, pins, tabs (a file each)
-        ├── engine.rs      IMAP sync and every server-side action
+        ├── engine.rs      IMAP sync, folders, drafts, sending and attachments
+        ├── engine/actions.rs  read, star, move, undo and labels, each retried once if the server refuses with a passing fault
         ├── sync_plan.rs   which folders sync first, and which can be skipped as unchanged (STATUS, CONDSTORE)
         ├── slim_fetch.rs  big emails downloaded without their attachments (BODYSTRUCTURE)
         ├── idle.rs        push mail (IMAP IDLE)
@@ -69,7 +70,7 @@ Archiving a conversation, for example:
 
 1. **UI** (`app/actions.rs`): removes the row and updates the store at once, records an `Undo`, shows the toast, and sends `Cmd::Move(account, thread, Archive)`.
 2. **actions thread** (`worker.rs` `run_action`): waits its turn for that conversation and a free lane for the account, then calls `engine::move_thread`.
-3. **engine** (`engine.rs`): connects over IMAP and moves the messages (on Gmail, only takes the Inbox label off), then updates the store to match the server.
+3. **engine** (`engine/actions.rs`): connects over IMAP and moves the messages (on Gmail, only takes the Inbox label off), then updates the store to match the server. If Gmail refuses with "System Error" (it does under load), it waits 1.5 seconds and tries once more on a fresh connection.
 4. **UI**: on `Event::Changed` it reloads the list; on `Event::Error` it shows what went wrong.
 
 ⌘Z sends the reverse command (`Cmd::Restore`, `Cmd::Unsnooze` …), which takes its turn after the original.
