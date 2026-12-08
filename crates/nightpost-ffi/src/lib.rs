@@ -54,7 +54,8 @@ impl std::error::Error for MailError {}
 
 impl From<anyhow::Error> for MailError {
     fn from(e: anyhow::Error) -> Self {
-        MailError::Failed { message: format!("{e:#}") }
+        // The same words as the desktop's toast (a busy Gmail in plain words).
+        MailError::Failed { message: nightpost_core::engine::user_message(&e) }
     }
 }
 

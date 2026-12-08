@@ -72,18 +72,64 @@ pub(super) fn retry_server_fault<S, T>(session: &mut S, mut attempt: impl FnMut(
     (second, retried)
 }
 
+/// A write the server turned down twice for a passing fault of its own,
+/// such as Gmail's "System Error" under load, even after NightPost waited
+/// and tried again on a fresh connection. It's added as context on the error, so the
+/// server's reply stays underneath for Sync activity and the log, while
+/// [`user_message`] can tell Tim, in plain words, that waiting will fix it.
+#[derive(Debug)]
+pub struct ServerBusy {
+    /// "Gmail", or the server's host name.
+    pub server: String,
+    /// The write, as in "the move to Trash".
+    pub what: String,
+}
+
+impl std::fmt::Display for ServerBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} was busy and turned down {} twice", self.server, self.what)
+    }
+}
+
+/// What to show the user when an action fails: for a [`ServerBusy`]
+/// refusal, what happened and what to do; otherwise the error's own words,
+/// as before. Sync activity and the log should keep `{e:#}`, which has the
+/// server's reply.
+pub fn user_message(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<ServerBusy>() {
+        // Nothing is lost: a move only changes the store once the server
+        // agrees, and the next sync puts a changed flag back.
+        Some(busy) => format!("{busy}. Nothing is lost: try again in a minute."),
+        None => format!("{e:#}"),
+    }
+}
+
+/// After [`retry_server_fault`]: mark a write refused twice as
+/// [`ServerBusy`], and say what Sync activity should note about any retry,
+/// so we can see whether one is enough. `server` and `what` name them for
+/// people ("Gmail", "the move to Trash").
+pub(super) fn settle<T>(result: Result<T>, retried: Retried, server: &str, what: &str) -> (Result<T>, Option<(Level, String)>) {
+    match retried {
+        Retried::No => (result, None),
+        Retried::Worked(fault) => (result, Some((Level::Info, format!("{server} refused {what} ({fault}); it worked on a second try")))),
+        Retried::FailedAgain(fault) => {
+            let busy = ServerBusy { server: server.to_string(), what: what.to_string() };
+            (result.map_err(|e| e.context(busy)), Some((Level::Warn, format!("{server} refused {what} ({fault}), and again on a second try"))))
+        }
+    }
+}
+
 /// Connect to `account` and run a write there with [`retry_server_fault`],
-/// noting any retry in Sync activity so we can see whether one is enough.
-/// `what` names the write for that note ("the move to Trash"). Returns the
-/// result and the connection, for a sync after. Blocks for the pause.
+/// noting any retry in Sync activity ([`settle`]). `what` names the write
+/// ("the move to Trash"). Returns the result and the connection, for a sync
+/// after. Blocks for the pause.
 fn write_with_retry<T>(store: &Store, account: &Account, what: &str, attempt: impl FnMut(&mut Session) -> Result<T>) -> Result<(T, Session)> {
     let mut s = connect(account)?;
     let (result, retried) = retry_server_fault(&mut s, attempt, || std::thread::sleep(RETRY_PAUSE), || connect(account));
     let server = if account.is_gmail() { "Gmail" } else { account.imap.host.as_str() };
-    match retried {
-        Retried::No => {}
-        Retried::Worked(fault) => store.note(Some(account.id), Level::Info, format!("{server} refused {what} ({fault}); it worked on a second try")),
-        Retried::FailedAgain(fault) => store.note(Some(account.id), Level::Warn, format!("{server} refused {what} ({fault}), and again on a second try")),
+    let (result, note) = settle(result, retried, server, what);
+    if let Some((level, text)) = note {
+        store.note(Some(account.id), level, text);
     }
     match result {
         Ok(v) => Ok((v, s)),

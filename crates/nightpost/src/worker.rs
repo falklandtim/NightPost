@@ -164,11 +164,13 @@ impl Cmd {
 
 /// An action failed: say so in a toast and, for mailbox actions, keep it in
 /// Sync activity and the log file too, since a toast is gone in seconds.
+/// The toast uses [`engine::user_message`], which puts a busy server in
+/// plain words; the note keeps the server's own reply.
 fn action_failed(store: &Store, note: Option<(Option<AccountId>, &'static str)>, ev: &Sender<Event>, e: &anyhow::Error) {
     if let Some((account, what)) = note {
         store.note(account, nightpost_core::activity::Level::Error, format!("{what} failed: {e:#}"));
     }
-    let _ = ev.send(Event::Error(format!("{e:#}")));
+    let _ = ev.send(Event::Error(engine::user_message(e)));
     let _ = ev.send(Event::Changed);
 }
 
@@ -1211,6 +1213,25 @@ mod tests {
         let store = Store::open(&db).unwrap();
         let problems = store.activity(10, None, true).unwrap();
         assert!(problems.iter().any(|p| p.text.starts_with("Moving to Trash failed:") && p.text.contains("account 999")), "{problems:?}");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// When Gmail turns an action down twice, the toast says to wait,
+    /// while Sync activity keeps Gmail's own reply.
+    #[test]
+    fn a_busy_server_gets_a_plain_toast() {
+        let db = std::env::temp_dir().join(format!("sp-worker-busy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&db);
+        let store = Store::open(&db).unwrap();
+        let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
+        let refusal = anyhow::anyhow!("No Response: System Error (Failure)")
+            .context("MOVE (1 messages, INBOX → [Gmail]/Trash)")
+            .context(engine::ServerBusy { server: "Gmail".into(), what: "the move to Trash".into() });
+        action_failed(&store, Some((None, "Moving to Trash")), &ev_tx, &refusal);
+        let toasts: Vec<String> = ev_rx.try_iter().filter_map(|e| if let Event::Error(t) = e { Some(t) } else { None }).collect();
+        assert_eq!(toasts, ["Gmail was busy and turned down the move to Trash twice. Nothing is lost: try again in a minute."]);
+        let problems = store.activity(10, None, true).unwrap();
+        assert!(problems.iter().any(|p| p.text.starts_with("Moving to Trash failed:") && p.text.contains("System Error (Failure)")), "{problems:?}");
         let _ = std::fs::remove_file(&db);
     }
 

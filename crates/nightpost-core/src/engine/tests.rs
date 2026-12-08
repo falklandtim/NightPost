@@ -498,3 +498,27 @@ fn gmails_reply_to_a_move_is_read_as_a_server_fault() {
     let e = s.uid_mv("7", "[Gmail]/Trash").context("MOVE").unwrap_err();
     assert_eq!(server_fault(&e).as_deref(), Some("System Error (Failure)"));
 }
+
+/// After two refusals the toast says what happened and what to do, in
+/// plain words, while Sync activity keeps the server's own reply.
+#[test]
+fn a_write_refused_twice_tells_tim_to_try_again_later() {
+    let (r, note) = settle::<()>(Err(gmail_system_error()), Retried::FailedAgain("System Error (Failure)".into()), "Gmail", "the move to Trash");
+    let e = r.unwrap_err();
+    assert_eq!(user_message(&e), "Gmail was busy and turned down the move to Trash twice. Nothing is lost: try again in a minute.");
+    assert!(format!("{e:#}").contains("No Response: System Error (Failure)"), "the log keeps the reply: {e:#}");
+    let (level, text) = note.unwrap();
+    assert_eq!(level, crate::activity::Level::Warn);
+    assert_eq!(text, "Gmail refused the move to Trash (System Error (Failure)), and again on a second try");
+}
+
+/// Any other failure reads as it always did.
+#[test]
+fn other_failures_keep_their_own_words() {
+    let (r, note) = settle::<()>(Err(anyhow!("opening INBOX: Connection Lost")), Retried::No, "Gmail", "the move to Trash");
+    assert!(note.is_none());
+    assert_eq!(user_message(&r.unwrap_err()), "opening INBOX: Connection Lost");
+    let (r, note) = settle(Ok(3), Retried::Worked("System Error (Failure)".into()), "Gmail", "the move to Trash");
+    assert_eq!(r.unwrap(), 3);
+    assert_eq!(note.unwrap().1, "Gmail refused the move to Trash (System Error (Failure)); it worked on a second try");
+}

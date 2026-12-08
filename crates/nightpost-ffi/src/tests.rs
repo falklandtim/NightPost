@@ -444,3 +444,12 @@ fn inbox_tabs_and_sorting() {
     assert_eq!(names(&mail), ["All", "Primary", "Promotions", "Social", "16"]);
     assert!(mail.remove_tab(nightpost_core::category::PROMOTIONS).is_err(), "built-in tabs stay");
 }
+
+/// The phone shows the same plain words as the desktop when Gmail turns an
+/// action down twice.
+#[test]
+fn a_busy_server_reads_plainly_on_the_phone() {
+    let refusal = anyhow::anyhow!("No Response: System Error (Failure)").context(nightpost_core::engine::ServerBusy { server: "Gmail".into(), what: "the move to Trash".into() });
+    let MailError::Failed { message } = MailError::from(refusal);
+    assert_eq!(message, "Gmail was busy and turned down the move to Trash twice. Nothing is lost: try again in a minute.");
+}
