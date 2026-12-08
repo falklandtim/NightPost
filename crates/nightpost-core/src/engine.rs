@@ -1009,7 +1009,7 @@ fn demo_attachment(filename: &str) -> Vec<u8> {
 mod actions;
 pub(crate) use actions::imap_quote;
 use actions::{copies_by_folder, move_sources, uid_copy};
-pub use actions::{folder_for_role, move_plan, move_thread, move_thread_to, restore_thread, set_label, set_thread_starred, set_thread_unread, user_message, ServerBusy};
+pub use actions::{folder_for_role, move_plan, move_thread, move_thread_to, restore_thread, set_label, set_thread_starred, set_thread_unread, undo_move, user_message, ServerBusy};
 #[cfg(test)]
 use actions::{gmail_label, retry_server_fault, server_fault, settle, Retried};
 

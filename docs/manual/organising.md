@@ -12,7 +12,7 @@ NightPost never deletes mail outright: trashed mail goes to the account's Trash 
 
 ## Undo
 
-Almost everything can be undone: press ⌘ Z, or click **Undo** on the message that appears at the bottom of the window. That covers archive, trash, spam, move, labels, snooze, pin, star, read and unread, and sending (see [Writing mail](writing.md)). Moves are reversed on the server too.
+Almost everything can be undone: press ⌘ Z, or click **Undo** on the message that appears at the bottom of the window. That covers archive, trash, spam, move, labels, snooze, pin, star, read and unread, and sending (see [Writing mail](writing.md)). Moves are reversed on the server too. On the iPhone, shake the phone to undo the last move (archive, Trash, spam or a folder): it asks first, as Apple's apps do.
 
 ## Swipes
 

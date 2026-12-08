@@ -23,6 +23,19 @@ pub struct InboxTab {
     pub unread: i64,
 }
 
+/// How to take a move back (shake to undo): where the conversation went,
+/// and the folders it left. Returned by every move; pass it to
+/// [`Mail::undo_move`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MoveUndo {
+    pub account_id: i64,
+    pub thread_key: String,
+    /// The folder it was moved into (Trash, Archive, …).
+    pub dest_folder_id: i64,
+    /// The folders it was taken out of (on Gmail, Inbox but not its labels).
+    pub source_folder_ids: Vec<i64>,
+}
+
 /// Everything the Move sheet needs about one conversation.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Filing {
@@ -95,13 +108,24 @@ impl Mail {
 
     /// Move a conversation into one of its account's folders (on Gmail,
     /// into a label and out of the Inbox). With `from_folder_id`, only out
-    /// of that folder, the one being looked at. Blocks on the network.
-    pub fn move_to_folder(&self, account_id: i64, thread_key: String, folder_id: i64, from_folder_id: Option<i64>) -> Result<()> {
+    /// of that folder, the one being looked at. Returns how to undo it.
+    /// Blocks on the network.
+    pub fn move_to_folder(&self, account_id: i64, thread_key: String, folder_id: i64, from_folder_id: Option<i64>) -> Result<MoveUndo> {
         let store = self.worker()?;
         let acc = self.account(&store, account_id)?;
         self.thread_exists(&store, account_id, &thread_key)?;
         let target = self.folder_of(&store, account_id, folder_id)?;
-        Ok(engine::move_thread_to(&store, &acc, &thread_key, &target, from_folder_id)?)
+        let undo = move_undo(&store, &acc, &thread_key, &target, from_folder_id)?;
+        engine::move_thread_to(&store, &acc, &thread_key, &target, from_folder_id)?;
+        Ok(undo)
+    }
+
+    /// Take a move back: the conversation returns to the folders it left,
+    /// and out of the one it went to. Blocks on the network.
+    pub fn undo_move(&self, undo: MoveUndo) -> Result<()> {
+        let store = self.worker()?;
+        let acc = self.account(&store, undo.account_id)?;
+        Ok(engine::undo_move(&store, &acc, &undo.thread_key, undo.dest_folder_id, &undo.source_folder_ids)?)
     }
 
     /// Add a label to a conversation, or take it off. Gmail uses real
@@ -181,4 +205,15 @@ impl Mail {
     fn folder_of(&self, store: &Store, account_id: i64, folder_id: i64) -> Result<Folder> {
         store.folder(folder_id)?.filter(|f| f.account_id == account_id).ok_or_else(|| fail("that folder no longer exists"))
     }
+}
+
+/// How to undo moving a conversation into `target`, worked out before the
+/// move, while the store still knows the folders it's leaving.
+pub(super) fn move_undo(store: &Store, account: &nightpost_core::Account, thread_key: &str, target: &Folder, from: Option<i64>) -> Result<MoveUndo> {
+    Ok(MoveUndo {
+        account_id: account.id,
+        thread_key: thread_key.to_string(),
+        dest_folder_id: target.id,
+        source_folder_ids: engine::move_plan(store, account, thread_key, target.id, from)?,
+    })
 }

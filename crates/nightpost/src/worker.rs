@@ -719,13 +719,7 @@ fn run_action(db: &std::path::Path, cmd: Cmd, ev: &Sender<Event>, sync_tx: &Send
                 let _ = ev.send(Event::Changed);
             }
             Cmd::Restore(a, key, from, to) => {
-                let acc = account(a)?;
-                let from = store.folder(from)?.ok_or_else(|| anyhow::anyhow!("that folder no longer exists"))?;
-                for id in to {
-                    if let Some(f) = store.folder(id)? {
-                        engine::restore_thread(&store, &acc, &key, &f, &from)?;
-                    }
-                }
+                engine::undo_move(&store, &account(a)?, &key, from, &to)?;
                 let _ = ev.send(Event::Changed);
             }
             Cmd::MoveTo(a, key, folder, from) => {

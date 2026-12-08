@@ -42,6 +42,10 @@ final class MailModel {
     /// (the sync's, every few seconds, or another action's) flashed them
     /// back. The desktop keeps them out the same way (its `hiding`).
     private var leaving: [String: Int] = [:]
+    /// The window's undo manager (RootView hands it over). Each move is
+    /// registered with it, so shaking the phone offers "Undo Move to Trash",
+    /// as in Apple's apps, and ⌘Z on a keyboard does the same.
+    @ObservationIgnored var undoManager: UndoManager?
     /// The demo accounts: seeded locally, never on the network.
     private(set) var isDemo = false
 
@@ -288,16 +292,21 @@ final class MailModel {
     // MARK: Actions on a conversation
 
     func archive(_ t: ThreadRow) async {
-        await act(removing: t) { try $0.archive(accountId: t.accountId, threadKey: t.threadKey) }
+        await moved(t, "Archive") { try $0.archive(accountId: t.accountId, threadKey: t.threadKey) }
     }
 
     func trash(_ t: ThreadRow) async {
-        await act(removing: t) { try $0.trash(accountId: t.accountId, threadKey: t.threadKey) }
+        await moved(t, "Move to Trash") { try $0.trash(accountId: t.accountId, threadKey: t.threadKey) }
     }
 
     /// Report as spam: into the account's Spam folder.
     func spam(_ t: ThreadRow) async {
-        await act(removing: t) { try $0.spam(accountId: t.accountId, threadKey: t.threadKey) }
+        await moved(t, "Report as Spam") { try $0.spam(accountId: t.accountId, threadKey: t.threadKey) }
+    }
+
+    /// Take a move back: the conversation returns to where it was.
+    func undoMove(_ u: MoveUndo) async {
+        await act { try $0.undoMove(undo: u) }
     }
 
     /// Reply to the newest email in `t` (the Reply swipe).
@@ -347,7 +356,7 @@ final class MailModel {
     func move(_ t: ThreadRow, to f: FolderInfo) async {
         guard f.id != folder?.id else { return }
         let from = folder?.id
-        await act(removing: t) { try $0.moveToFolder(accountId: t.accountId, threadKey: t.threadKey, folderId: f.id, fromFolderId: from) }
+        await moved(t, "Move to \(f.name)") { try $0.moveToFolder(accountId: t.accountId, threadKey: t.threadKey, folderId: f.id, fromFolderId: from) }
     }
 
     /// Add a label, or take it off.
@@ -527,12 +536,26 @@ final class MailModel {
         }
     }
 
+    /// Move a conversation out of the list (`act`), and once the server
+    /// has it, let shake to undo take it back. `name` finishes the undo
+    /// alert's "Undo …". Registered only after the move is done, so an undo
+    /// can't reach the server before the move it reverses.
+    private func moved(_ t: ThreadRow, _ name: String, _ work: @escaping @Sendable (Mail) throws -> MoveUndo) async {
+        guard let undo = await act(removing: t, work) else { return }
+        undoManager?.registerUndo(withTarget: self) { model in
+            Task { await model.undoMove(undo) }
+        }
+        undoManager?.setActionName(name)
+    }
+
     /// Run an action in the core, then reload so the list matches it.
     /// With `removing`, that conversation leaves the list at once and is
     /// kept out of it (`leaving`) until the action is done; if it fails,
-    /// the reload brings it back with the error.
-    private func act(removing t: ThreadRow? = nil, _ work: @escaping @Sendable (Mail) throws -> Void) async {
-        guard let mail else { return }
+    /// the reload brings it back with the error. Returns what the action
+    /// returned, or `nil` if it failed.
+    @discardableResult
+    private func act<T: Sendable>(removing t: ThreadRow? = nil, _ work: @escaping @Sendable (Mail) throws -> T) async -> T? {
+        guard let mail else { return nil }
         let k = t.map { key($0.accountId, $0.threadKey) }
         if let k {
             leaving[k, default: 0] += 1
@@ -545,8 +568,9 @@ final class MailModel {
             try? await Task.sleep(for: .seconds(4))
         }
         #endif
+        var result: T?
         do {
-            try await background { try work(mail) }
+            result = try await background { try work(mail) }
         } catch {
             show(error)
         }
@@ -555,6 +579,7 @@ final class MailModel {
             if leaving[k] == 0 { leaving[k] = nil }
         }
         await reload()
+        return result
     }
 
     private func show(_ e: Error) {

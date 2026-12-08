@@ -23,6 +23,7 @@ struct NightPostApp: App {
 struct RootView: View {
     @Environment(MailModel.self) private var model
     @AppStorage(Appearance.key) private var appearance: Appearance = .system
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         @Bindable var model = model
@@ -38,6 +39,10 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(appearance.scheme)
+        // Shake to undo a move (MailModel registers each one).
+        .onAppear { model.undoManager = undoManager }
+        .onChange(of: undoManager) { _, now in model.undoManager = now }
+        .shakeToUndo()
         // The composer, from anywhere: a reply, a draft, a mailto: link.
         .sheet(item: $model.composing) { request in
             ComposeView(request: request)

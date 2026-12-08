@@ -33,7 +33,7 @@ mod reader;
 pub use compose::{ComposeKind, ContactSuggestion, Draft};
 pub use folders::{FolderInfo, FolderKind};
 pub use google::GoogleSignIn;
-pub use organise::{Filing, InboxTab};
+pub use organise::{Filing, InboxTab, MoveUndo};
 pub use reader::{InlineImage, MessagePage};
 
 /// What went wrong, in words to show the user.
@@ -417,18 +417,19 @@ impl Mail {
     }
 
     /// Archive a conversation (on Gmail, take it out of the Inbox).
-    pub fn archive(&self, account_id: i64, thread_key: String) -> Result<()> {
+    /// Returns how to undo it, as do Trash and Spam.
+    pub fn archive(&self, account_id: i64, thread_key: String) -> Result<MoveUndo> {
         self.move_to(account_id, &thread_key, FolderRole::Archive)
     }
 
     /// Move a conversation to the Trash. Nothing is deleted outright.
-    pub fn trash(&self, account_id: i64, thread_key: String) -> Result<()> {
+    pub fn trash(&self, account_id: i64, thread_key: String) -> Result<MoveUndo> {
         self.move_to(account_id, &thread_key, FolderRole::Trash)
     }
 
     /// Report a conversation as spam: move it to the account's Spam (or
     /// Junk) folder, as the desktop's Spam swipe does.
-    pub fn spam(&self, account_id: i64, thread_key: String) -> Result<()> {
+    pub fn spam(&self, account_id: i64, thread_key: String) -> Result<MoveUndo> {
         self.move_to(account_id, &thread_key, FolderRole::Spam)
     }
 
@@ -453,11 +454,14 @@ impl Mail {
 }
 
 impl Mail {
-    fn move_to(&self, account_id: i64, thread_key: &str, role: FolderRole) -> Result<()> {
+    fn move_to(&self, account_id: i64, thread_key: &str, role: FolderRole) -> Result<MoveUndo> {
         let store = self.worker()?;
         let acc = self.account(&store, account_id)?;
         self.thread_exists(&store, account_id, thread_key)?;
-        Ok(engine::move_thread(&store, &acc, thread_key, role)?)
+        let target = engine::folder_for_role(&store, &acc, role)?;
+        let undo = organise::move_undo(&store, &acc, thread_key, &target, None)?;
+        engine::move_thread_to(&store, &acc, thread_key, &target, None)?;
+        Ok(undo)
     }
 }
 

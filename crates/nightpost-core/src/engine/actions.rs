@@ -326,6 +326,20 @@ pub fn restore_thread(store: &Store, account: &Account, thread_key: &str, to: &F
     Ok(())
 }
 
+/// Undo a move: bring a conversation back from `dest`, where it went, into
+/// each folder in `sources`, the ones it left (from [`move_plan`], taken
+/// before the move). A source folder that's since gone is skipped. Used by
+/// ⌘Z on the desktop and shake to undo on the iPhone. Blocks on the network.
+pub fn undo_move(store: &Store, account: &Account, thread_key: &str, dest: FolderId, sources: &[FolderId]) -> Result<()> {
+    let from = store.folder(dest)?.ok_or_else(|| anyhow!("that folder no longer exists"))?;
+    for id in sources {
+        if let Some(to) = store.folder(*id)? {
+            restore_thread(store, account, thread_key, &to, &from)?;
+        }
+    }
+    Ok(())
+}
+
 /// Quote a mailbox / label name for an IMAP command.
 pub(crate) fn imap_quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))

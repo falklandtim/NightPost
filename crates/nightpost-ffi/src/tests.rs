@@ -115,9 +115,9 @@ fn snooze_and_wake() {
 fn unknown_things_are_errors_not_crashes() {
     let (mail, _) = demo();
     let msg = |r: Result<()>| r.unwrap_err().to_string();
-    assert!(msg(mail.archive(9999, "x".into())).contains("account"));
+    assert!(msg(mail.archive(9999, "x".into()).map(drop)).contains("account"));
     let acc = mail.accounts().unwrap()[0].id;
-    assert!(msg(mail.archive(acc, "no such thread".into())).contains("conversation"));
+    assert!(msg(mail.archive(acc, "no such thread".into()).map(drop)).contains("conversation"));
     assert!(msg(mail.set_pinned(acc, "no such thread".into(), true)).contains("conversation"));
     assert!(msg(mail.snooze(acc, "x".into(), i64::MAX)).contains("time"));
     assert!(mail.add_password_account(String::new(), "not an address".into(), "pw".into(), MailProvider::Detect).is_err());
@@ -452,4 +452,33 @@ fn a_busy_server_reads_plainly_on_the_phone() {
     let refusal = anyhow::anyhow!("No Response: System Error (Failure)").context(nightpost_core::engine::ServerBusy { server: "Gmail".into(), what: "the move to Trash".into() });
     let MailError::Failed { message } = MailError::from(refusal);
     assert_eq!(message, "Gmail was busy and turned down the move to Trash twice. Nothing is lost: try again in a minute.");
+}
+
+/// Shaking the phone takes a move back: each move says how to undo it, and
+/// undoing puts the conversation back where it was, out of where it went.
+#[test]
+fn moves_can_be_undone() {
+    let (mail, _) = demo();
+    let row = inbox(&mail).into_iter().find(|r| !r.pinned).unwrap();
+    let (a, k) = (row.account_id, row.thread_key.clone());
+    let in_inbox = |mail: &Mail| inbox(mail).iter().any(|r| r.thread_key == k && r.account_id == a);
+    let trash = mail.folders(a).unwrap().into_iter().find(|f| f.kind == FolderKind::Trash).unwrap();
+    let in_trash = |mail: &Mail| mail.folder_threads(trash.id, String::new(), 500).unwrap().iter().any(|r| r.thread_key == k);
+
+    let undo = mail.trash(a, k.clone()).unwrap();
+    assert_eq!((undo.account_id, undo.thread_key.as_str(), undo.dest_folder_id), (a, k.as_str(), trash.id));
+    assert!(!in_inbox(&mail) && in_trash(&mail));
+    mail.undo_move(undo).unwrap();
+    assert!(in_inbox(&mail) && !in_trash(&mail), "back in the Inbox, out of Trash");
+
+    let undo = mail.archive(a, k.clone()).unwrap();
+    mail.undo_move(undo).unwrap();
+    assert!(in_inbox(&mail), "an archive comes back");
+    let undo = mail.spam(a, k.clone()).unwrap();
+    mail.undo_move(undo).unwrap();
+    assert!(in_inbox(&mail), "a spam report comes back");
+    let clients = mail.create_folder(a, "Clients".into()).unwrap();
+    let undo = mail.move_to_folder(a, k.clone(), clients.id, None).unwrap();
+    mail.undo_move(undo).unwrap();
+    assert!(in_inbox(&mail), "a move to a folder comes back");
 }

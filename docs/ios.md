@@ -115,7 +115,7 @@ Not on the phone. It still compiles there, but the bridge never calls it, so the
 3. **Reading and writing on real accounts** (Tim, by hand): HTML email, pictures inside emails, attachments, replies, drafts showing on the Mac, and sending.
 4. **Sign in with Google on a real account** (Tim, by hand): built 2026-11-14, not yet tried with a real Google account.
 5. **Background refresh** (`BGAppRefreshTask`): iOS wakes the app every 15 minutes to a few hours to call `sync`.
-6. **Undo** after archive or snooze, as on the desktop (⌘Z there; a toast with Undo here).
+6. **Undo for the rest**: moves (archive, Trash, spam, a folder) can be undone by shaking the phone or with ⌘Z on a keyboard (`ShakeToUndo.swift`, done 2026-12-08). Snooze, labels, pins, star and read still can't, nor is there an Undo button on screen as on the desktop.
 7. **Composer extras**: signatures (they live on the Mac for now), pictures pasted into the body, autosaving while you write, Undo Send.
 
 ## What carries over from the desktop
