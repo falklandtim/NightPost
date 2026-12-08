@@ -359,6 +359,86 @@ fn retry_on_new_connection<S, T>(
     }
 }
 
+/// How long to wait before sending a refused write again.
+const RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Words in a `NO` reply that mean a passing fault on the server's side,
+/// lower case. Gmail's is "System Error (Failure)"; the others are the
+/// standard codes (RFC 5530) for the same thing.
+const SERVER_FAULTS: [&str; 4] = ["system error", "[unavailable]", "[inuse]", "temporar"];
+
+/// The server's words if `e` is a `NO` for a passing fault of its own,
+/// which is worth one more try. Any other refusal (a missing folder, a bad
+/// command) would only fail again, and a dead connection is
+/// [`retry_on_new_connection`]'s job.
+fn server_fault(e: &anyhow::Error) -> Option<String> {
+    e.chain().find_map(|c| match c.downcast_ref::<imap::error::Error>() {
+        Some(imap::error::Error::No(text)) => {
+            let lower = text.to_lowercase();
+            SERVER_FAULTS.iter().any(|m| lower.contains(m)).then(|| text.clone())
+        }
+        _ => None,
+    })
+}
+
+/// What [`retry_server_fault`] did, with the server's words for the fault.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Retried {
+    /// The first try worked, or failed for a reason a retry wouldn't fix.
+    No,
+    /// The server refused the first try; the second worked.
+    Worked(String),
+    /// The server refused both.
+    FailedAgain(String),
+}
+
+/// Run a write; if the server turns it down with a passing fault
+/// ([`server_fault`]), `pause`, connect afresh and try once more.
+///
+/// Gmail refuses writes under load ("NO System Error (Failure)"), most
+/// often when Tim bins a batch quickly, and a moment later the same
+/// command works. [`retry_on_new_connection`] doesn't cover it: after a
+/// `NO` the connection is still alive. `attempt` must be safe to run twice,
+/// and must re-`SELECT` its folder, as it gets a new connection.
+fn retry_server_fault<S, T>(session: &mut S, mut attempt: impl FnMut(&mut S) -> Result<T>, pause: impl FnOnce(), reconnect: impl FnOnce() -> Result<S>) -> (Result<T>, Retried) {
+    let fault = match attempt(session) {
+        Err(e) => match server_fault(&e) {
+            Some(fault) => fault,
+            None => return (Err(e), Retried::No),
+        },
+        ok => return (ok, Retried::No),
+    };
+    pause();
+    let second = reconnect().context("connecting again to retry").and_then(|fresh| {
+        *session = fresh;
+        attempt(session)
+    });
+    let retried = if second.is_ok() { Retried::Worked(fault) } else { Retried::FailedAgain(fault) };
+    (second, retried)
+}
+
+/// Connect to `account` and run a write there with [`retry_server_fault`],
+/// noting any retry in Sync activity so we can see whether one is enough.
+/// `what` names the write for that note ("the move to Trash"). Returns the
+/// result and the connection, for a sync after. Blocks for the pause.
+fn write_with_retry<T>(store: &Store, account: &Account, what: &str, attempt: impl FnMut(&mut Session) -> Result<T>) -> Result<(T, Session)> {
+    let mut s = connect(account)?;
+    let (result, retried) = retry_server_fault(&mut s, attempt, || std::thread::sleep(RETRY_PAUSE), || connect(account));
+    let server = if account.is_gmail() { "Gmail" } else { account.imap.host.as_str() };
+    match retried {
+        Retried::No => {}
+        Retried::Worked(fault) => store.note(Some(account.id), Level::Info, format!("{server} refused {what} ({fault}); it worked on a second try")),
+        Retried::FailedAgain(fault) => store.note(Some(account.id), Level::Warn, format!("{server} refused {what} ({fault}), and again on a second try")),
+    }
+    match result {
+        Ok(v) => Ok((v, s)),
+        Err(e) => {
+            let _ = s.logout();
+            Err(e)
+        }
+    }
+}
+
 /// Of the `new` UIDs, file the emails this account already has (the same
 /// Message-ID in another folder) from the local copy, and return the rest,
 /// which need downloading. Asking for only the Message-ID costs a few bytes
@@ -572,12 +652,17 @@ fn copies_by_folder(store: &Store, account: &Account, thread_key: &str) -> Resul
 }
 
 fn store_flag(store: &Store, account: &Account, thread_key: &str, flag: &str, add: bool) -> Result<()> {
-    let mut s = connect(account)?;
-    for ((_, path, _), uids) in copies_by_folder(store, account, thread_key)? {
-        s.select(&path)?;
-        let op = if add { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
-        s.uid_store(uid_set(&uids), format!("{op} ({flag})"))?;
-    }
+    let copies = copies_by_folder(store, account, thread_key)?;
+    let op = if add { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
+    let what = format!("{op} ({flag})");
+    // Setting a flag twice is harmless, so a retry can start from the top.
+    let ((), mut s) = write_with_retry(store, account, &format!("STORE {what}"), |s| {
+        for ((_, path, _), uids) in &copies {
+            s.select(path).with_context(|| format!("opening {path}"))?;
+            s.uid_store(uid_set(uids), &what).with_context(|| format!("STORE {what} ({} messages in {path})", uids.len()))?;
+        }
+        Ok(())
+    })?;
     let _ = s.logout();
     Ok(())
 }
@@ -643,26 +728,37 @@ pub fn move_thread_to(store: &Store, account: &Account, thread_key: &str, target
         store.move_thread_local_from(account.id, thread_key, &ids, target.id)?;
         return Ok(());
     }
-    let mut s = connect(account)?;
-    let caps = s.capabilities()?;
-    let has_move = caps.has_str("MOVE");
-    drop(caps);
-    let mut moved_from = Vec::new();
-    for ((fid, path, _), uids) in sources {
-        // Name the step that failed: the server's own words ("System Error",
-        // "parse error") don't say which command it turned down.
-        let step = |what: &str| format!("{what} ({} messages, {path} → {})", uids.len(), target.path);
-        s.select(&path).with_context(|| step("opening the folder"))?;
-        let set = uid_set(&uids);
-        if has_move {
-            s.uid_mv(&set, &target.path).with_context(|| step("MOVE"))?;
-        } else {
-            uid_copy(&mut s, &set, &target.path).with_context(|| step("COPY"))?;
-            s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").with_context(|| step("marking deleted"))?;
-            s.expunge().with_context(|| step("EXPUNGE"))?;
+    // The folders already moved out of, so a retry carries on from the one
+    // the server refused rather than moving mail that's already gone.
+    let mut moved_from: Vec<(FolderId, Vec<u32>)> = Vec::new();
+    let mut copied = HashSet::new();
+    let attempt = |s: &mut Session| -> Result<()> {
+        let has_move = s.capabilities()?.has_str("MOVE");
+        for ((fid, path, _), uids) in &sources {
+            if moved_from.iter().any(|(done, _)| done == fid) {
+                continue;
+            }
+            // Name the step that failed: the server's own words ("System Error",
+            // "parse error") don't say which command it turned down.
+            let step = |what: &str| format!("{what} ({} messages, {path} → {})", uids.len(), target.path);
+            s.select(path).with_context(|| step("opening the folder"))?;
+            let set = uid_set(uids);
+            if has_move {
+                s.uid_mv(&set, &target.path).with_context(|| step("MOVE"))?;
+            } else {
+                // Don't copy twice on a retry: that would leave two copies.
+                if !copied.contains(fid) {
+                    uid_copy(s, &set, &target.path).with_context(|| step("COPY"))?;
+                    copied.insert(*fid);
+                }
+                s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").with_context(|| step("marking deleted"))?;
+                s.expunge().with_context(|| step("EXPUNGE"))?;
+            }
+            moved_from.push((*fid, uids.clone()));
         }
-        moved_from.push((fid, uids));
-    }
+        Ok(())
+    };
+    let ((), mut s) = write_with_retry(store, account, &format!("the move to {}", target.name), attempt)?;
     for (fid, uids) in moved_from {
         store.delete_uids(fid, &uids)?;
     }
@@ -700,20 +796,27 @@ pub fn restore_thread(store: &Store, account: &Account, thread_key: &str, to: &F
     if uids.is_empty() {
         return Err(anyhow!("the conversation is no longer in {}", from.name));
     }
-    let mut s = connect(account)?;
-    s.select(&from.path)?;
     let set = uid_set(&uids);
-    if copy_only {
-        uid_copy(&mut s, &set, &to.path)?;
-    } else {
-        let has_move = s.capabilities()?.has_str("MOVE");
+    // Don't copy twice on a retry: off Gmail that would leave two copies.
+    let mut copied = false;
+    let attempt = |s: &mut Session| -> Result<()> {
+        s.select(&from.path).with_context(|| format!("opening {}", from.path))?;
+        let has_move = !copy_only && s.capabilities()?.has_str("MOVE");
         if has_move {
-            s.uid_mv(&set, &to.path)?;
-        } else {
-            uid_copy(&mut s, &set, &to.path)?;
-            s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)")?;
-            s.expunge()?;
+            return s.uid_mv(&set, &to.path).with_context(|| format!("MOVE ({} messages, {} → {})", uids.len(), from.path, to.path));
         }
+        if !copied {
+            uid_copy(s, &set, &to.path).with_context(|| format!("COPY ({} messages, {} → {})", uids.len(), from.path, to.path))?;
+            copied = true;
+        }
+        if !copy_only {
+            s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").with_context(|| format!("marking deleted in {}", from.path))?;
+            s.expunge().with_context(|| format!("EXPUNGE in {}", from.path))?;
+        }
+        Ok(())
+    };
+    let ((), mut s) = write_with_retry(store, account, &format!("the undo back to {}", to.name), attempt)?;
+    if !copy_only {
         store.delete_uids(from.id, &uids)?;
     }
     let _ = sync_folder(store, &mut s, account, to, false);
@@ -755,30 +858,35 @@ pub fn set_label(store: &Store, account: &Account, thread_key: &str, label: &Fol
         return Ok(());
     }
     let copies = copies_by_folder(store, account, thread_key)?;
-    let mut s = connect(account)?;
-    if account.is_gmail() {
-        // Any folder holding the messages will do; All Mail holds them all.
-        let ((_, path, _), uids) = copies
-            .iter()
-            .find(|((_, _, role), _)| *role == FolderRole::All)
-            .or_else(|| copies.iter().find(|((id, _, _), _)| *id != label.id))
-            .or_else(|| copies.iter().next())
-            .ok_or_else(|| anyhow!("conversation not found"))?;
-        s.select(path).with_context(|| format!("opening {path}"))?;
-        gmail_label(&mut s, &uid_set(uids), &label.path, add).with_context(|| format!("changing label {} ({} messages)", label.path, uids.len()))?;
-    } else if add {
-        let ((_, path, _), uids) = copies
-            .iter()
-            .find(|((id, _, _), _)| *id != label.id)
-            .ok_or_else(|| anyhow!("conversation not found"))?;
-        s.select(path).with_context(|| format!("opening {path}"))?;
-        uid_copy(&mut s, &uid_set(uids), &label.path).with_context(|| format!("COPY to {} ({} messages)", label.path, uids.len()))?;
-    } else if let Some(((_, path, _), uids)) = copies.iter().find(|((id, _, _), _)| *id == label.id) {
-        s.select(path).with_context(|| format!("opening {path}"))?;
-        let set = uid_set(uids);
-        s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").with_context(|| format!("marking deleted in {path}"))?;
-        s.expunge().with_context(|| format!("EXPUNGE in {path}"))?;
-    }
+    // Each branch is one change that's harmless to repeat on a retry.
+    let attempt = |s: &mut Session| -> Result<()> {
+        if account.is_gmail() {
+            // Any folder holding the messages will do; All Mail holds them all.
+            let ((_, path, _), uids) = copies
+                .iter()
+                .find(|((_, _, role), _)| *role == FolderRole::All)
+                .or_else(|| copies.iter().find(|((id, _, _), _)| *id != label.id))
+                .or_else(|| copies.iter().next())
+                .ok_or_else(|| anyhow!("conversation not found"))?;
+            s.select(path).with_context(|| format!("opening {path}"))?;
+            gmail_label(s, &uid_set(uids), &label.path, add).with_context(|| format!("changing label {} ({} messages)", label.path, uids.len()))?;
+        } else if add {
+            let ((_, path, _), uids) = copies
+                .iter()
+                .find(|((id, _, _), _)| *id != label.id)
+                .ok_or_else(|| anyhow!("conversation not found"))?;
+            s.select(path).with_context(|| format!("opening {path}"))?;
+            uid_copy(s, &uid_set(uids), &label.path).with_context(|| format!("COPY to {} ({} messages)", label.path, uids.len()))?;
+        } else if let Some(((_, path, _), uids)) = copies.iter().find(|((id, _, _), _)| *id == label.id) {
+            s.select(path).with_context(|| format!("opening {path}"))?;
+            let set = uid_set(uids);
+            s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").with_context(|| format!("marking deleted in {path}"))?;
+            s.expunge().with_context(|| format!("EXPUNGE in {path}"))?;
+        }
+        Ok(())
+    };
+    let what = format!("{} the label {}", if add { "adding" } else { "removing" }, label.name);
+    let ((), mut s) = write_with_retry(store, account, &what, attempt)?;
     if add {
         let _ = sync_folder(store, &mut s, account, label, false);
     } else {

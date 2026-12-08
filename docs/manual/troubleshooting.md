@@ -20,7 +20,7 @@ Common causes:
 
 If the server turns down an action (moving, archiving, deleting, labelling, starring, snoozing or marking read), a red message appears. It also goes into Sync activity, saying which step the server refused. Nothing is lost: a conversation that failed to move, archive or go to Trash comes back to where it was. Try again in a minute.
 
-For example, Gmail sometimes answers "System Error" when moving mail to Trash. That's a fault on Google's side.
+For example, Gmail sometimes answers "System Error" when moving mail to Trash, most often when you bin a lot of mail quickly. That's a fault on Google's side. NightPost waits a moment and tries once more by itself, and Sync activity says whether that worked. You only see the red message if Gmail turned it down twice.
 
 "Too many simultaneous connections" means Gmail already has 15 connections open for the account. Every computer, phone and mail app you use counts towards that, as does an assistant using NightPost's MCP server. NightPost itself uses about five per computer: one for push, one for checking mail, and up to three for actions. Closing mail apps you aren't using frees some up; Gmail also closes forgotten ones after a while.
 

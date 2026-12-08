@@ -409,3 +409,92 @@ fn accounts_sync_side_by_side() {
     assert!(results.iter().all(|(_, r)| matches!(r, Ok(0))));
     let _ = std::fs::remove_file(&p);
 }
+
+/// Gmail's reply when it turns a write down under load.
+fn gmail_system_error() -> anyhow::Error {
+    anyhow::Error::from(imap::error::Error::No("System Error (Failure)".into())).context("MOVE (1 messages, INBOX → [Gmail]/Trash)")
+}
+
+#[test]
+fn a_write_gmail_refused_is_tried_again_on_a_fresh_connection() {
+    let mut s = Fake { dead: false, generation: 1 };
+    let (mut tries, mut paused, mut reconnects) = (0, false, 0);
+    let (r, retried) = retry_server_fault(
+        &mut s,
+        |s| {
+            tries += 1;
+            if s.generation == 1 {
+                Err(gmail_system_error())
+            } else {
+                Ok(7)
+            }
+        },
+        || paused = true,
+        || {
+            reconnects += 1;
+            Ok(Fake { dead: false, generation: 2 })
+        },
+    );
+    assert_eq!((r.unwrap(), tries, paused, reconnects, s.generation), (7, 2, true, 1, 2));
+    assert_eq!(retried, Retried::Worked("System Error (Failure)".into()));
+}
+
+#[test]
+fn a_write_refused_for_a_real_reason_isnt_retried() {
+    let mut s = Fake { dead: false, generation: 1 };
+    let mut reconnected = false;
+    let (r, retried) = retry_server_fault(
+        &mut s,
+        |_| Err::<u32, _>(anyhow::Error::from(imap::error::Error::No("[NONEXISTENT] Unknown Mailbox".into()))),
+        || {},
+        || {
+            reconnected = true;
+            Ok(Fake { dead: false, generation: 2 })
+        },
+    );
+    assert!(r.is_err() && !reconnected);
+    assert_eq!(retried, Retried::No);
+}
+
+#[test]
+fn a_write_refused_twice_fails() {
+    let mut s = Fake { dead: false, generation: 1 };
+    let mut tries = 0;
+    let (r, retried) = retry_server_fault(
+        &mut s,
+        |_| {
+            tries += 1;
+            Err::<u32, _>(gmail_system_error())
+        },
+        || {},
+        || Ok(Fake { dead: false, generation: 2 }),
+    );
+    assert_eq!(tries, 2);
+    assert!(format!("{:#}", r.unwrap_err()).contains("System Error"));
+    assert_eq!(retried, Retried::FailedAgain("System Error (Failure)".into()));
+}
+
+/// Only a NO that names a passing fault on the server's side is worth
+/// sending again; a BAD, a missing folder or a dropped connection isn't.
+#[test]
+fn server_faults_are_told_from_other_refusals() {
+    let no = |t: &str| anyhow::Error::from(imap::error::Error::No(t.into())).context("a step");
+    assert!(server_fault(&gmail_system_error()).is_some());
+    assert!(server_fault(&no("[UNAVAILABLE] Try again later")).is_some());
+    assert!(server_fault(&no("[INUSE] Mailbox in use")).is_some());
+    assert!(server_fault(&no("Temporary failure")).is_some());
+    assert!(server_fault(&no("[NONEXISTENT] Unknown Mailbox")).is_none());
+    assert!(server_fault(&no("[TRYCREATE] No folder")).is_none());
+    assert!(server_fault(&anyhow::Error::from(imap::error::Error::Bad("System Error".into()))).is_none());
+    assert!(server_fault(&anyhow!("Connection Lost")).is_none());
+}
+
+/// The IMAP library's error for Gmail's actual reply is recognised.
+#[test]
+fn gmails_reply_to_a_move_is_read_as_a_server_fault() {
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let script = Script::new(b"a1 OK logged in\r\na2 NO System Error (Failure)\r\n", sent);
+    let mut s = imap::Client::new(script).login("u", "p").map_err(|e| e.0).unwrap();
+    let e = s.uid_mv("7", "[Gmail]/Trash").context("MOVE").unwrap_err();
+    assert_eq!(server_fault(&e).as_deref(), Some("System Error (Failure)"));
+}
