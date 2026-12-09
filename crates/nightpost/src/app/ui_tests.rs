@@ -1391,9 +1391,8 @@ fn welcome_screen() {
     save(&mut h, "welcome");
 }
 
-/// Linux, Blitz chosen: a picture sent inside an email (`cid:`) is drawn
-/// once the worker has fetched it, and the email grows to fit.
-#[cfg(target_os = "linux")]
+/// Blitz chosen: a picture sent inside an email (`cid:`) is drawn once the
+/// worker has fetched it, and the email grows to fit.
 #[test]
 fn blitz_shows_pictures_inside_an_email_once_fetched() {
     use base64::Engine;
@@ -1429,7 +1428,6 @@ fn blitz_shows_pictures_inside_an_email_once_fetched() {
 /// Linux, Blitz chosen: the newsletter is drawn by Blitz in the message card,
 /// and dragging across it selects text that Ctrl+C copies. In a dark theme
 /// it's recoloured to match, or on white with "Match emails" off.
-#[cfg(target_os = "linux")]
 #[test]
 fn blitz_draws_html_email_and_copies_a_selection() {
     for (theme, recolor) in [(theme::MOONLIT_LIGHT, true), (theme::MOONLIT_DARK, true), (theme::MOONLIT_DARK, false)] {

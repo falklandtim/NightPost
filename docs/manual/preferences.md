@@ -7,6 +7,7 @@ Open Preferences with ⌘ , (Ctrl , on Linux). It has six pages.
 - **Theme:** **Light**, **Dark**, or **Match system**, which follows your computer's light or dark setting.
 - **Show emails as designed (HTML):** shows emails with their own layout. Turn it off to see plain text.
 - **Load remote images (known trackers are blocked):** when it's off, pictures from the web wait until you click **Load images** on an email.
+- **Email engine:** **WebKit** (the default) or **Blitz (experimental)**, which draws emails inside NightPost, so their text can be selected on Linux too. See [Reading mail](reading.md).
 - **Match emails to a dark theme:** recolours emails to suit a dark theme. Turn it off to see them on white, as designed.
 - **Show sender photos and logos:** photos from your Contacts (on the Mac) and companies' logos, instead of coloured letters.
 

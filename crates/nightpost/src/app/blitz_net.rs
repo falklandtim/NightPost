@@ -1,4 +1,4 @@
-//! Where Blitz gets an email's pictures, style sheets and fonts (Linux, with
+//! Where Blitz gets an email's pictures, style sheets and fonts (with
 //! Blitz as the email engine; see `blitz_body.rs`).
 //!
 //! Blitz asks [`Net`] for every resource. It answers at once for a `data:`

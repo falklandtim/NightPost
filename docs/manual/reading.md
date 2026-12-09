@@ -77,7 +77,7 @@ With a dark theme, emails are recoloured to match: pale backgrounds turn dark an
 
 To see plain text instead, turn off **Show emails as designed (HTML)** in Preferences → Appearance.
 
-**On Linux,** you can't select text in an HTML email yet.
+**On Linux,** you can't select text in an HTML email drawn by WebKit. To select and copy it, choose **Blitz (experimental)** under **Email engine** in Preferences → Appearance. Blitz draws emails inside NightPost itself, on the Mac and on Linux. Drag across the text, then press ⌘C (Ctrl+C on Linux) or right-click → **Copy**. It's a pre-release: some older emails look plainer than in WebKit. WebKit stays the default.
 
 ## Attachments
 

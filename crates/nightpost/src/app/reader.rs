@@ -64,28 +64,23 @@ impl NightPostApp {
                 // HTML email: the subject stays here and the web view shows
                 // the conversation below it.
                 let web = self.html_email && self.mail_view.is_some() && !self.blitz_engine();
-                // Blitz (Linux): egui draws the message cards and Blitz each
-                // HTML body inside them, so their text can be selected.
-                #[cfg(target_os = "linux")]
+                // Blitz: egui draws the message cards and Blitz each HTML
+                // body inside them, so their text can be selected.
                 let mut blitz = self.blitz.as_mut().filter(|_| self.html_email);
                 let remote = self.load_images || self.remote_images.contains(&thread_ref);
                 // Blitz recolours emails for a dark theme as WebKit does.
-                #[cfg(target_os = "linux")]
                 let dark = (col.p.dark && self.dark_emails).then(|| col.email_dark());
                 let Some(open) = &mut self.open else { return };
-                #[cfg(target_os = "linux")]
                 if let Some(b) = blitz.as_deref_mut() {
                     b.keep_only(&open.messages);
                     ask_for_pictures(&mut self.inline_pictures, open, &self.accounts, &self.worker);
                 }
                 // An HTML body drawn by Blitz, if that's the engine; false shows the text.
                 let mut html = |ui: &mut egui::Ui, m: &Message| -> bool {
-                    #[cfg(target_os = "linux")]
-                    if let Some(b) = blitz.as_deref_mut() {
-                        return b.show(ui, &col, m, remote, self.inline_pictures.get(&m.id).and_then(Option::as_ref), dark);
+                    match blitz.as_deref_mut() {
+                        Some(b) => b.show(ui, &col, m, remote, self.inline_pictures.get(&m.id).and_then(Option::as_ref), dark),
+                        None => false,
                     }
-                    let _ = (ui, m, remote);
-                    false
                 };
                 let mut draw = |ui: &mut egui::Ui| {
                     // Generous space around the conversation, like Canary.
@@ -155,28 +150,19 @@ impl NightPostApp {
             });
     }
 
-    /// Whether Blitz is the chosen engine for HTML email (Linux only).
+    /// Whether Blitz is the chosen engine for HTML email.
     pub(super) fn blitz_engine(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        return self.blitz.is_some();
-        #[cfg(not(target_os = "linux"))]
-        false
+        self.blitz.is_some()
     }
 
-    /// Switch HTML email between Blitz and WebKitGTK (Linux only).
+    /// Switch HTML email between Blitz and the system's WebKit.
     pub(super) fn set_blitz_engine(&mut self, on: bool) {
-        #[cfg(target_os = "linux")]
-        {
-            self.blitz = on.then(super::blitz_body::Bodies::new);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = on;
+        self.blitz = on.then(super::blitz_body::Bodies::new);
     }
 
-    /// Act on clicks in emails drawn by Blitz (Linux): open links, and load
-    /// web pictures in `thread` after "Load images".
+    /// Act on clicks in emails drawn by Blitz: open links, and load web
+    /// pictures in `thread` after "Load images".
     fn blitz_clicks(&mut self, ctx: &egui::Context, thread: &(AccountId, String)) {
-        #[cfg(target_os = "linux")]
         for click in self.blitz.as_mut().map(|b| b.take_clicks()).unwrap_or_default() {
             match click {
                 super::blitz_body::Click::Link(url) => Self::open_link(ctx, url),
@@ -185,8 +171,6 @@ impl NightPostApp {
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (ctx, thread);
     }
 
     /// Open a link from an email in the browser. Only web and mail links:

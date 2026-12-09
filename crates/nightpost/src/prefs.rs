@@ -205,7 +205,7 @@ pub struct Prefs {
     pub dark_emails: bool,
     /// Show sender photos and logos.
     pub faces: bool,
-    /// Linux: HTML email drawn by Blitz rather than WebKitGTK; set by the app.
+    /// HTML email drawn by Blitz rather than WebKit; set by the app.
     pub blitz: bool,
 }
 
@@ -231,8 +231,7 @@ pub enum PrefsAction {
     SetLoadImages(bool),
     SetDarkEmails(bool),
     SetFaces(bool),
-    /// Linux: draw HTML email with Blitz (true) or WebKitGTK (false).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Draw HTML email with Blitz (true) or the system's WebKit (false).
     SetBlitz(bool),
     Close,
 }
@@ -295,8 +294,6 @@ impl Prefs {
             act = PrefsAction::SetHtmlEmail(html);
         }
         ui.add_enabled_ui(self.html_email, |ui| {
-            // Linux only: the Mac always uses its own WebKit.
-            #[cfg(target_os = "linux")]
             if let Some(blitz) = engine_choice(ui, self.blitz) {
                 act = PrefsAction::SetBlitz(blitz);
             }
@@ -551,17 +548,17 @@ impl Prefs {
     }
 }
 
-/// Linux: WebKit or Blitz for HTML email. Returns the new choice
-/// (true: Blitz) when it changes.
-#[cfg(target_os = "linux")]
+/// WebKit or Blitz for HTML email. Returns the new choice (true: Blitz)
+/// when it changes.
 fn engine_choice(ui: &mut egui::Ui, blitz: bool) -> Option<bool> {
     let mut chosen = blitz;
     ui.horizontal(|ui| {
         ui.label("Email engine:");
-        ui.selectable_value(&mut chosen, false, "WebKit").on_hover_text("WebKitGTK, the same engine as the Mac. Text in an email can't be selected yet.");
+        let webkit = if cfg!(target_os = "macos") { "The Mac's own WebKit, as in Safari." } else { "WebKitGTK, the same engine as the Mac. Text in an email can't be selected yet." };
+        ui.selectable_value(&mut chosen, false, "WebKit").on_hover_text(webkit);
         ui.selectable_value(&mut chosen, true, "Blitz (experimental)").on_hover_text(
             "Blitz draws emails inside NightPost, so you can select and copy their text. It's a pre-release: some older emails look plainer \
-             than in WebKit, and pictures from the web aren't shown yet.",
+             than in WebKit.",
         );
     });
     (chosen != blitz).then_some(chosen)

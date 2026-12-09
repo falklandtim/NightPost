@@ -1,4 +1,4 @@
-//! HTML email drawn by Blitz, on Linux, when Preferences → Appearance →
+//! HTML email drawn by Blitz, when Preferences → Appearance →
 //! Email engine is set to Blitz (experimental).
 //!
 //! Blitz (DioxusLabs: Stylo for CSS, Taffy for layout, Parley for text) lays

@@ -43,6 +43,6 @@ At 2 MB it's renamed `nightpost.log.1` and a new one starts. Lines from the MCP 
 
 ## Things NightPost can't do yet
 
-- Select text in an HTML email, on Linux.
+- Select text in an HTML email on Linux with the WebKit engine (choose Blitz to select it).
 - Schedule an email to send later, or ask for read receipts.
 - In the Linux Flatpak, copying a picture to the clipboard may not work. Copying text does.

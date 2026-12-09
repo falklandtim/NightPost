@@ -22,7 +22,7 @@ NightPost works the same on both, with a few differences, which each page points
 - **Shortcut keys:** where this manual says ⌘ (Command), use **Ctrl** on Linux. The shortcuts list in the app shows ⌘ on both.
 - **Contacts:** on the Mac, NightPost suggests addresses and shows photos from the Contacts app. Linux has no address book for it to use, so suggestions come from your mail only.
 - **Passwords** are kept in the Mac's Keychain, or on Linux in your desktop's keyring (GNOME Keyring or KDE Wallet).
-- **HTML email** is drawn by WebKit on both. On Linux you can't select text in an HTML email yet.
+- **HTML email** is drawn by WebKit on both. On Linux you can't select text in it unless you choose the Blitz engine (see [Reading mail](reading.md)).
 
 ## Trying it without an account
 
