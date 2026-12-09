@@ -55,6 +55,13 @@ pub struct Colors {
 }
 
 impl Colors {
+    /// What emails are recoloured to match in a dark theme: the same
+    /// background, text and link colours the WebKit view is given.
+    pub fn email_dark(&self) -> nightpost_core::email_dark::Palette {
+        let rgba = |c: Color32| Rgba::new(f32::from(c.r()), f32::from(c.g()), f32::from(c.b()), 1.0);
+        nightpost_core::email_dark::Palette { bg: rgba(self.bg), text: rgba(self.text), link: rgba(self.link) }
+    }
+
     pub fn new(p: Palette) -> Self {
         Self {
             accent: c(p.accent),

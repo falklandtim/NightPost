@@ -226,7 +226,7 @@ pub fn document(page: &Page, col: &Colors) -> String {
                 // CSS kept to itself. Links go to the top page (and so to
                 // the browser).
                 let colours = if recolor {
-                    format!(":root{{color-scheme:dark;}} html{{background:{};}} body{{color:{};}} a{{color:{};}}", css(col.bg), css(col.text), css(col.link))
+                    col.email_dark().page_css()
                 } else {
                     "body{color:#1d1d1f;}".to_string()
                 };
@@ -323,7 +323,9 @@ fn rgb_js(c: egui::Color32) -> String {
 /// The page's only script: size each email frame to its content, and pass
 /// shortcut keys to the app (the web view has keyboard focus once clicked).
 const SCRIPT: &str = r#"
-// Dark theme: recolour an email to match. Light backgrounds are darkened
+// Dark theme: recolour an email to match. The same rules, in Rust, recolour
+// emails drawn by Blitz (nightpost_core::email_dark): change both together.
+// Light backgrounds are darkened
 // and dark text lightened, keeping each colour's hue, so a white email
 // becomes the theme's background with light text, coloured bands and
 // buttons keep their colour, and anything already dark is left alone.

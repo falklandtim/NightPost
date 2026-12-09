@@ -12,6 +12,10 @@
 //! `blitz_net::Net`: pictures written into the email, and web content only
 //! when it's allowed for the conversation, fetched off the UI thread.
 //!
+//! With a dark theme and "Match emails to a dark theme" on, each email is
+//! recoloured to match (`blitz_dark.rs`), as in the WebKit view; otherwise
+//! it's shown with dark text, on white paper in a dark theme.
+//!
 //! Each body is laid out once per width, scale, theme and remote setting,
 //! kept while its conversation is open, laid out again when a fetched
 //! picture arrives, and repainted when that or its selection changes.
@@ -21,15 +25,17 @@
 use crate::style::Colors;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{local_name, BaseDocument, DocumentConfig, FontContext};
+use blitz_dom::{local_name, BaseDocument, DocumentConfig, FontContext, NodeId};
 use blitz_html::HtmlDocument;
+use super::blitz_dark;
 use super::blitz_net::{Fetch, Net, Pool};
 use blitz_traits::net::NetProvider;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use eframe::egui;
+use nightpost_core::email_dark::Palette;
 use nightpost_core::inline_images::Pictures;
 use nightpost_core::{Message, MessageId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -44,7 +50,8 @@ const MEASURE_HEIGHT: f32 = 40.0;
 /// Layout passes while resources arrive. Loads are answered at once, so two
 /// or three settle it; more would mean something keeps changing.
 const MAX_PASSES: usize = 6;
-/// Space around an email shown on white "paper" in a dark theme.
+/// Space around an email shown on white "paper" in a dark theme (when it
+/// isn't recoloured).
 const PAPER_PAD: f32 = 12.0;
 
 /// What the user did in an email that the app acts on.
@@ -60,7 +67,8 @@ pub(super) enum Click {
 struct Key {
     width_px: u32,
     scale_bits: u32,
-    dark: bool,
+    /// The theme it's recoloured to match, if it is.
+    recolor: Option<Palette>,
     /// Web pictures allowed (laid out again with them when this changes).
     remote: bool,
     /// How many pictures sent inside the email (`cid:`) have been fetched
@@ -72,6 +80,8 @@ struct Key {
 struct Body {
     key: Key,
     doc: BaseDocument,
+    /// Elements recoloured for a dark theme so far.
+    recolored: HashSet<NodeId>,
     /// Texture, top and height, in points within the email.
     tiles: Vec<(egui::TextureHandle, f32, f32)>,
     /// The email's size in points (after any cut).
@@ -124,20 +134,21 @@ impl Bodies {
     }
 
     /// Draw `m`'s HTML body at the full width available, with web content
-    /// if `remote` and the pictures sent inside it once they're fetched.
-    /// False when it has none or Blitz couldn't draw it: the caller shows
-    /// the text.
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, col: &Colors, m: &Message, remote: bool, pictures: Option<&Pictures>) -> bool {
+    /// if `remote` and the pictures sent inside it once they're fetched,
+    /// recoloured to match `dark` if given. False when it has none or Blitz
+    /// couldn't draw it: the caller shows the text.
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, col: &Colors, m: &Message, remote: bool, pictures: Option<&Pictures>, dark: Option<Palette>) -> bool {
         self.take_arrivals();
         let Some(html) = m.body_html.as_deref().filter(|h| !h.trim().is_empty()) else { return false };
         if self.failed.contains(&m.id) {
             return false;
         }
-        let paper = col.p.dark;
+        // A recoloured email sits straight on the card, as in WebKit.
+        let paper = col.p.dark && dark.is_none();
         let pad = if paper { PAPER_PAD } else { 0.0 };
         let width = (ui.available_width() - 2.0 * pad).max(40.0);
         let scale = ui.ctx().pixels_per_point();
-        let key = Key { width_px: (width * scale).round() as u32, scale_bits: scale.to_bits(), dark: col.p.dark, remote, pictures: pictures.map_or(0, |p| p.len()) };
+        let key = Key { width_px: (width * scale).round() as u32, scale_bits: scale.to_bits(), recolor: dark, remote, pictures: pictures.map_or(0, |p| p.len()) };
         if self.bodies.get(&m.id).is_none_or(|b| b.key != key) {
             // Blitz takes the fetched `data:` pictures straight away, through
             // `Net`'s size check. The cleaner leaves them be: they have no
@@ -191,7 +202,7 @@ impl Bodies {
     fn build(&mut self, ctx: &egui::Context, id: MessageId, html: &str, width: f32, scale: f32, key: Key) -> Option<Body> {
         let (clean, _trackers) = nightpost_core::html_clean::clean(html);
         let remote = nightpost_core::html_clean::has_remote_content(&clean);
-        let page = page_html(&clean);
+        let page = page_html(&clean, key.recolor.as_ref());
         let fonts = self.fonts.get_or_insert_with(FontContext::default).clone();
         let pool = if key.remote { Some(self.pool.get_or_insert_with(|| Arc::new(Pool::new(self.fetch.clone()))).clone()) } else { None };
         let net = Arc::new(Net { remote: pool, arrived: self.arrived.clone(), ctx: ctx.clone() });
@@ -199,17 +210,21 @@ impl Bodies {
         // to it: a second layout would fetch every web picture twice.
         let laid = catch_unwind(AssertUnwindSafe(|| {
             let mut doc = layout(&page, width, MEASURE_HEIGHT, scale, &net, &fonts);
+            let mut recolored = HashSet::new();
+            if let Some(palette) = &key.recolor {
+                blitz_dark::recolor(&mut doc, palette, &mut recolored);
+            }
             let full = doc.root_element().scroll_height().max(1.0);
             let limit = height_limit(width, scale);
             let height = full.min(limit);
             set_height(&mut doc, width, height, scale);
-            (doc, height, full > limit)
+            (doc, recolored, height, full > limit)
         }));
-        let Ok((doc, height, cut)) = laid else {
+        let Ok((doc, recolored, height, cut)) = laid else {
             log::warn!("Blitz couldn't lay out message {id}; showing its text");
             return None;
         };
-        let mut body = Body { key, doc, tiles: Vec::new(), size: egui::vec2(width, height), cut, remote, dirty: true, shown_at: egui::Rect::NOTHING };
+        let mut body = Body { key, doc, recolored, tiles: Vec::new(), size: egui::vec2(width, height), cut, remote, dirty: true, shown_at: egui::Rect::NOTHING };
         repaint(ctx, id, &mut body, scale).then_some(body)
     }
 
@@ -294,13 +309,14 @@ impl Bodies {
     }
 }
 
-/// The email as a page of its own. The colours match the WebKit view with
-/// "Match emails to a dark theme" off: dark text, on white paper in a dark
-/// theme. The policy is only for the record: Blitz runs no scripts and gets
+/// The email as a page of its own, in the same colours as the WebKit view:
+/// dark text, or, when it's to match a dark theme, the theme's colours (and
+/// it's recoloured afterwards). The policy is only for the record: Blitz runs no scripts and gets
 /// nothing that [`Net`] doesn't hand it.
-fn page_html(clean: &str) -> String {
+fn page_html(clean: &str, dark: Option<&Palette>) -> String {
     let policy = nightpost_core::mail_html::csp("", false);
-    nightpost_core::mail_html::email_frame(clean, &policy, "body{color:#1d1d1f;}", false)
+    let colours = dark.map_or_else(|| "body{color:#1d1d1f;}".to_string(), Palette::page_css);
+    nightpost_core::mail_html::email_frame(clean, &policy, &colours, false)
 }
 
 /// The tallest an email `width` points wide is drawn, in points: at most
@@ -324,6 +340,11 @@ fn relayout(b: &mut Body) -> bool {
     let (width, old) = (b.size.x, b.size.y);
     let grown = catch_unwind(AssertUnwindSafe(|| {
         b.doc.resolve(0.0);
+        // A style sheet or font that arrived late can restyle elements the
+        // first pass found nothing to change in.
+        if let Some(palette) = &b.key.recolor {
+            blitz_dark::recolor(&mut b.doc, palette, &mut b.recolored);
+        }
         let full = b.doc.root_element().scroll_height();
         let limit = height_limit(width, scale);
         if full > old + 0.5 && old < limit {
@@ -451,7 +472,7 @@ mod tests {
 
     fn build(mut b: Bodies, html: &str, remote: bool) -> (Bodies, Body) {
         let ctx = egui::Context::default();
-        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote, pictures: 0 };
+        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), recolor: None, remote, pictures: 0 };
         let body = b.build(&ctx, 1, html, 400.0, 1.0, key).expect("Blitz draws it");
         (b, body)
     }
@@ -509,7 +530,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             Ok(photo())
         }));
-        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote: true, pictures: 0 };
+        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), recolor: None, remote: true, pictures: 0 };
         let html = "<p style='margin:0'>Hi</p><img src='https://pics.example/banner.png' style='display:block'>";
         let b = bodies.build(&egui::Context::default(), 1, html, 400.0, 1.0, key).expect("Blitz draws it");
         let before = b.size.y;
@@ -538,12 +559,69 @@ mod tests {
         let mut pics = Pictures::new();
         pics.insert("photo@mac".into(), format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(photo())));
         let mut bodies = Bodies::with_fetch(Arc::new(|url: &str| panic!("nothing is fetched from the web, but {url} was")));
-        let key = |pictures| Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote: false, pictures };
+        let key = |pictures| Key { width_px: 400, scale_bits: 1.0f32.to_bits(), recolor: None, remote: false, pictures };
         let ctx = egui::Context::default();
         let without = bodies.build(&ctx, 1, html, 400.0, 1.0, key(0)).expect("Blitz draws it").size.y;
         let with = bodies.build(&ctx, 1, &nightpost_core::inline_images::embed(html, &pics), 400.0, 1.0, key(1)).expect("Blitz draws it").size.y;
         assert!(with >= without + 190.0, "grew from {without} to {with} to fit the 200-pixel picture");
         assert!(bodies.pool.is_none(), "no fetcher threads started");
+    }
+
+    /// NightPost's own dark theme colours, near enough.
+    fn dark_theme() -> Palette {
+        use nightpost_core::theme::Rgba;
+        Palette { bg: Rgba::new(30.0, 31.0, 34.0, 1.0), text: Rgba::new(230.0, 230.0, 232.0, 1.0), link: Rgba::new(100.0, 160.0, 255.0, 1.0) }
+    }
+
+    /// Lay out `html`, recoloured for a dark theme if `dark`.
+    fn styled(html: &str, dark: bool) -> Body {
+        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), recolor: dark.then(dark_theme), remote: false, pictures: 0 };
+        Bodies::new().build(&egui::Context::default(), 1, html, 400.0, 1.0, key).expect("Blitz draws it")
+    }
+
+    /// The background and text colours Blitz paints `selector` with, as hex.
+    fn colours(b: &Body, selector: &str) -> (String, String) {
+        let id = b.doc.query_selector(selector).ok().flatten().expect("element found");
+        let s = b.doc.get_node(id).and_then(|n| n.primary_styles()).expect("styled");
+        let current = s.clone_color();
+        let bg = blitz_dark::rgba(&s.get_background().background_color.resolve_to_absolute(&current));
+        (bg.to_hex(), blitz_dark::rgba(&current).to_hex())
+    }
+
+    #[test]
+    fn a_white_email_takes_the_dark_theme() {
+        let html = "<div id=x style='background:#fff;color:#000'>Hello</div>";
+        assert_eq!(colours(&styled(html, false), "#x"), ("#ffffff".into(), "#000000".into()), "as designed with it off");
+        let (bg, text) = colours(&styled(html, true), "#x");
+        // Black has no hue, so it becomes a grey as light as the theme's text.
+        assert_eq!((bg.as_str(), text.as_str()), ("#1e1f22", "#e7e7e7"), "the theme's background, light text");
+    }
+
+    #[test]
+    fn text_with_no_colour_of_its_own_turns_light() {
+        let (_, text) = colours(&styled("<p id=p>Hello</p>", true), "#p");
+        assert_eq!(text, "#e6e6e8", "the theme's own text colour");
+    }
+
+    #[test]
+    fn an_emails_important_colours_are_still_recoloured() {
+        let html = "<style>p{color:#000 !important;background:#fff !important}</style><p id=p>Hello</p>";
+        assert_eq!(colours(&styled(html, true), "#p"), ("#1e1f22".into(), "#e7e7e7".into()));
+    }
+
+    #[test]
+    fn coloured_buttons_keep_their_look() {
+        let html = "<a id=b href='https://example.com' style='background:#0066cc;color:#fff'>Buy</a>";
+        assert_eq!(colours(&styled(html, true), "#b"), ("#0066cc".into(), "#ffffff".into()));
+    }
+
+    #[test]
+    fn pictures_and_what_lies_behind_them_keep_their_look() {
+        let html = "<img id=i style='background:#fff' alt=''>\
+                    <div id=g style='background:#fff linear-gradient(#fff, #eee)'>On a picture</div>";
+        let b = styled(html, true);
+        assert_eq!(colours(&b, "#i").0, "#ffffff", "a picture");
+        assert_eq!(colours(&b, "#g").0, "#ffffff", "behind a background picture");
     }
 
     #[test]

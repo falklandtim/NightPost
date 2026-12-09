@@ -1427,15 +1427,17 @@ fn blitz_shows_pictures_inside_an_email_once_fetched() {
 }
 
 /// Linux, Blitz chosen: the newsletter is drawn by Blitz in the message card,
-/// and dragging across it selects text that Ctrl+C copies.
+/// and dragging across it selects text that Ctrl+C copies. In a dark theme
+/// it's recoloured to match, or on white with "Match emails" off.
 #[cfg(target_os = "linux")]
 #[test]
 fn blitz_draws_html_email_and_copies_a_selection() {
-    for theme in [theme::MOONLIT_LIGHT, theme::MOONLIT_DARK] {
+    for (theme, recolor) in [(theme::MOONLIT_LIGHT, true), (theme::MOONLIT_DARK, true), (theme::MOONLIT_DARK, false)] {
         // Remote images off: the test stays offline, and "Load images" shows.
         let mut h = harness_with(theme, |app| {
             app.blitz = Some(super::blitz_body::Bodies::new());
             app.load_images = false;
+            app.dark_emails = recolor;
         });
         h.run_steps(3);
         let idx = h.state().rows.iter().position(|r| r.t.subject.contains("November roast")).unwrap();
@@ -1444,7 +1446,15 @@ fn blitz_draws_html_email_and_copies_a_selection() {
         let id = h.state().open.as_ref().and_then(|o| o.messages.iter().find(|m| m.body_html.is_some())).map(|m| m.id).unwrap();
         let at = h.state().blitz.as_ref().and_then(|b| b.shown_at(id)).expect("Blitz drew the email");
         assert!(at.height() > 100.0, "the newsletter has its height: {at:?}");
-        save(&mut h, &format!("blitz-{theme}"));
+        let shot = format!("{theme}{}", if recolor { "" } else { "-as-designed" });
+        save(&mut h, &format!("blitz-{shot}"));
+        if let (Ok(img), true) = (h.render(), theme == theme::MOONLIT_DARK) {
+            // Across the email, below its heading: mostly page, some text.
+            let (ppp, y) = (h.ctx.pixels_per_point(), at.top() + at.height() * 0.6);
+            let pixel = |x: f32| img.get_pixel((x * ppp) as u32, (y * ppp) as u32).0;
+            let mean = (0..40).map(|i| pixel(at.center().x - 150.0 + i as f32 * 7.5)).map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 765.0).sum::<f32>() / 40.0;
+            assert!(if recolor { mean < 0.35 } else { mean > 0.65 }, "mostly {} (mean {mean})", if recolor { "dark" } else { "white" });
+        }
         {
             use egui_kittest::kittest::Queryable;
             assert!(h.query_by_label("Load images").is_some(), "the newsletter's web picture waits");
@@ -1460,7 +1470,7 @@ fn blitz_draws_html_email_and_copies_a_selection() {
         }
         h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
         h.run_steps(1);
-        save(&mut h, &format!("blitz-selected-{theme}"));
+        save(&mut h, &format!("blitz-selected-{shot}"));
         h.event(egui::Event::Copy);
         h.run_steps(1);
         let copied: Vec<String> = h.output().platform_output.commands.iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }).collect();

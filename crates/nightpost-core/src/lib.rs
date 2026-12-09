@@ -5,6 +5,7 @@ pub mod activity;
 pub mod category;
 pub mod credentials;
 pub mod demo;
+pub mod email_dark;
 pub mod email_view;
 pub mod engine;
 pub mod file_safety;

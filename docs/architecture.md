@@ -31,6 +31,7 @@ nightpost (binary)
         ├── smtp.rs, oauth.rs, credentials.rs, parse.rs, category.rs
         ├── mail_html.rs   reading and writing HTML: the email page's policy, quotes, drafts made safe to edit
         ├── inline_images.rs  pictures sent inside an email (`cid:`), as `data:` URLs for the reading pane
+        ├── email_dark.rs  the rules for recolouring an email to match a dark theme (Blitz; the WebKit view's script mirrors them)
         ├── mcp.rs         the MCP server
         ├── flatpak.rs     running as a Flatpak: the MCP command, and the one-time copy of an installed copy's data
         └── theme.rs       Mailspring-compatible themes
@@ -110,6 +111,7 @@ Older copies of NightPost ignore fields they don't know, and may rewrite the sta
 | `app/swipe.rs` | Swiping a row sideways: its buttons, the motion, and running the action |
 | `app/reader.rs` | The open conversation (cards, or the HTML web view), attachments |
 | `app/blitz_body.rs` | Linux, when Blitz is the chosen engine: each HTML email drawn by Blitz on the CPU into egui textures in its card, with text selection and copy |
+| `app/blitz_dark.rs` | Linux, Blitz: recolours an email for a dark theme, reading Stylo's computed colours and writing new ones into each element's `style` as `!important` (the rules are `email_dark.rs`, the same as the WebKit view's script) |
 | `app/blitz_net.rs` | Where Blitz gets an email's pictures: `data:` at once, web content (when allowed) from four `blitz-fetch-N` threads through `email_view::fetch`, with a size check before decoding |
 | `app/momentum.rs` | Linux: touchpad momentum after a flick, which Wayland leaves to the app (the Mac's system adds its own), fed through `raw_input_hook` |
 | `app/toolbar.rs` | The toolbar and its pop-ups (Move, Label, More, Snooze calendar) |

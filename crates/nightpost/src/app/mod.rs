@@ -37,6 +37,8 @@ mod actions;
 #[cfg(target_os = "linux")]
 mod blitz_body;
 #[cfg(target_os = "linux")]
+mod blitz_dark;
+#[cfg(target_os = "linux")]
 mod blitz_net;
 mod input;
 mod list;

@@ -83,7 +83,8 @@ impl Rgba {
         let (a, b) = (self.over(bg).luma(), bg.luma());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
-    fn to_hsl(self) -> (f32, f32, f32) {
+    /// Hue in degrees, saturation and lightness in 0..=1.
+    pub(crate) fn to_hsl(self) -> (f32, f32, f32) {
         let (r, g, b) = (self.r / 255.0, self.g / 255.0, self.b / 255.0);
         let max = r.max(g).max(b);
         let min = r.min(g).min(b);
@@ -102,7 +103,8 @@ impl Rgba {
         };
         (h * 60.0, s, l)
     }
-    fn from_hsl(h: f32, s: f32, l: f32, a: f32) -> Self {
+    /// From hue in degrees, saturation and lightness in 0..=1, and alpha.
+    pub(crate) fn from_hsl(h: f32, s: f32, l: f32, a: f32) -> Self {
         let h = ((h % 360.0) + 360.0) % 360.0 / 360.0;
         let (s, l) = (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
         if s == 0.0 {

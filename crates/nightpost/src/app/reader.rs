@@ -69,6 +69,9 @@ impl NightPostApp {
                 #[cfg(target_os = "linux")]
                 let mut blitz = self.blitz.as_mut().filter(|_| self.html_email);
                 let remote = self.load_images || self.remote_images.contains(&thread_ref);
+                // Blitz recolours emails for a dark theme as WebKit does.
+                #[cfg(target_os = "linux")]
+                let dark = (col.p.dark && self.dark_emails).then(|| col.email_dark());
                 let Some(open) = &mut self.open else { return };
                 #[cfg(target_os = "linux")]
                 if let Some(b) = blitz.as_deref_mut() {
@@ -79,7 +82,7 @@ impl NightPostApp {
                 let mut html = |ui: &mut egui::Ui, m: &Message| -> bool {
                     #[cfg(target_os = "linux")]
                     if let Some(b) = blitz.as_deref_mut() {
-                        return b.show(ui, &col, m, remote, self.inline_pictures.get(&m.id).and_then(Option::as_ref));
+                        return b.show(ui, &col, m, remote, self.inline_pictures.get(&m.id).and_then(Option::as_ref), dark);
                     }
                     let _ = (ui, m, remote);
                     false
