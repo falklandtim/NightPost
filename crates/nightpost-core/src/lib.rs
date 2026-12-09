@@ -12,6 +12,7 @@ pub mod flatpak;
 pub mod html_clean;
 pub mod net_guard;
 pub mod idle;
+pub mod inline_images;
 pub mod mail_html;
 pub mod mcp;
 pub mod oauth;

@@ -69,6 +69,7 @@ NightPost protects you while you read:
 
 - **Trackers are blocked.** Many emails contain an invisible picture that tells the sender when, and roughly where, you opened it. NightPost removes the ones it recognises, and a note above the email names the blocked tracker.
 - **Other pictures load straight away.** Any of them could still tell the sender you've opened the email. To stop that too, turn off **Load remote images** in Preferences → Appearance. Each email then shows a **Load images** button.
+- **Pictures sent inside an email**, such as a photo placed in the text, appear a moment after the email opens. NightPost fetches the email from the server again for them, so they need a connection. They come with the email, not from the web, so they don't need **Load images**.
 - **Nothing in an email can run, or change NightPost.** Scripts and forms are blocked, and an email can't move you to a web page or change your settings.
 - **Links open in your web browser.**
 

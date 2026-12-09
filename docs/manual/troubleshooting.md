@@ -43,7 +43,6 @@ At 2 MB it's renamed `nightpost.log.1` and a new one starts. Lines from the MCP 
 
 ## Things NightPost can't do yet
 
-- Show pictures sent inside an email (`cid:` pictures) in the reading pane. An assistant using the MCP server does see them.
 - Select text in an HTML email, on Linux.
 - Schedule an email to send later, or ask for read receipts.
 - In the Linux Flatpak, copying a picture to the clipboard may not work. Copying text does.

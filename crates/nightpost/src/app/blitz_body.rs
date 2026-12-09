@@ -27,6 +27,7 @@ use super::blitz_net::{Fetch, Net, Pool};
 use blitz_traits::net::NetProvider;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use eframe::egui;
+use nightpost_core::inline_images::Pictures;
 use nightpost_core::{Message, MessageId};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -62,6 +63,9 @@ struct Key {
     dark: bool,
     /// Web pictures allowed (laid out again with them when this changes).
     remote: bool,
+    /// How many pictures sent inside the email (`cid:`) have been fetched
+    /// and put in it: laid out again when they arrive.
+    pictures: usize,
 }
 
 /// One email, laid out, with its picture.
@@ -120,9 +124,10 @@ impl Bodies {
     }
 
     /// Draw `m`'s HTML body at the full width available, with web content
-    /// if `remote`. False when it has none or Blitz couldn't draw it: the
-    /// caller shows the text.
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, col: &Colors, m: &Message, remote: bool) -> bool {
+    /// if `remote` and the pictures sent inside it once they're fetched.
+    /// False when it has none or Blitz couldn't draw it: the caller shows
+    /// the text.
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, col: &Colors, m: &Message, remote: bool, pictures: Option<&Pictures>) -> bool {
         self.take_arrivals();
         let Some(html) = m.body_html.as_deref().filter(|h| !h.trim().is_empty()) else { return false };
         if self.failed.contains(&m.id) {
@@ -132,9 +137,13 @@ impl Bodies {
         let pad = if paper { PAPER_PAD } else { 0.0 };
         let width = (ui.available_width() - 2.0 * pad).max(40.0);
         let scale = ui.ctx().pixels_per_point();
-        let key = Key { width_px: (width * scale).round() as u32, scale_bits: scale.to_bits(), dark: col.p.dark, remote };
+        let key = Key { width_px: (width * scale).round() as u32, scale_bits: scale.to_bits(), dark: col.p.dark, remote, pictures: pictures.map_or(0, |p| p.len()) };
         if self.bodies.get(&m.id).is_none_or(|b| b.key != key) {
-            match self.build(ui.ctx(), m.id, html, width, scale, key) {
+            // Blitz takes the fetched `data:` pictures straight away, through
+            // `Net`'s size check. The cleaner leaves them be: they have no
+            // host to be a tracker's.
+            let embedded = pictures.map(|p| nightpost_core::inline_images::embed(html, p));
+            match self.build(ui.ctx(), m.id, embedded.as_deref().unwrap_or(html), width, scale, key) {
                 Some(b) => {
                     self.bodies.insert(m.id, b);
                 }
@@ -442,7 +451,7 @@ mod tests {
 
     fn build(mut b: Bodies, html: &str, remote: bool) -> (Bodies, Body) {
         let ctx = egui::Context::default();
-        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote };
+        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote, pictures: 0 };
         let body = b.build(&ctx, 1, html, 400.0, 1.0, key).expect("Blitz draws it");
         (b, body)
     }
@@ -500,7 +509,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             Ok(photo())
         }));
-        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote: true };
+        let key = Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote: true, pictures: 0 };
         let html = "<p style='margin:0'>Hi</p><img src='https://pics.example/banner.png' style='display:block'>";
         let b = bodies.build(&egui::Context::default(), 1, html, 400.0, 1.0, key).expect("Blitz draws it");
         let before = b.size.y;
@@ -518,6 +527,23 @@ mod tests {
         assert!(b.size.y >= before + 190.0, "grew from {before} to {} to fit the 200-pixel picture", b.size.y);
         assert!(b.dirty, "and will be painted again");
         assert_eq!(fetched.load(Ordering::SeqCst), 1, "fetched once");
+    }
+
+    /// A picture sent inside the email shows once it's fetched, with no
+    /// web content allowed and nothing fetched from the web.
+    #[test]
+    fn pictures_inside_an_email_show_once_fetched() {
+        use base64::Engine;
+        let html = "<p style='margin:0'>Hi</p><img src='cid:Photo@Mac' style='display:block'>";
+        let mut pics = Pictures::new();
+        pics.insert("photo@mac".into(), format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(photo())));
+        let mut bodies = Bodies::with_fetch(Arc::new(|url: &str| panic!("nothing is fetched from the web, but {url} was")));
+        let key = |pictures| Key { width_px: 400, scale_bits: 1.0f32.to_bits(), dark: false, remote: false, pictures };
+        let ctx = egui::Context::default();
+        let without = bodies.build(&ctx, 1, html, 400.0, 1.0, key(0)).expect("Blitz draws it").size.y;
+        let with = bodies.build(&ctx, 1, &nightpost_core::inline_images::embed(html, &pics), 400.0, 1.0, key(1)).expect("Blitz draws it").size.y;
+        assert!(with >= without + 190.0, "grew from {without} to {with} to fit the 200-pixel picture");
+        assert!(bodies.pool.is_none(), "no fetcher threads started");
     }
 
     #[test]

@@ -41,6 +41,7 @@ impl NightPostApp {
                         }
                     }
                 }
+                Event::InlinePictures(id, r) => self.pictures_arrived(id, r),
                 Event::Original(subject, r) => match r {
                     Ok(text) => {
                         let id = self.next_composer_id;

@@ -10,6 +10,7 @@
 
 use crate::style::{self, Colors};
 use eframe::egui;
+use nightpost_core::inline_images::Pictures;
 use nightpost_core::{Message, MessageId};
 pub use nightpost_core::html_clean::{has_remote_content, tag_attr};
 
@@ -122,9 +123,30 @@ pub struct Page<'a> {
     pub nonce: &'a str,
     /// A sender's picture as a data URI (and whether it fills the circle).
     pub avatar: &'a dyn Fn(&str) -> Option<(String, bool)>,
+    /// The pictures sent inside a message (`cid:`), once fetched.
+    pub pictures: &'a dyn Fn(MessageId) -> Option<&'a Pictures>,
     /// In a dark theme, recolour emails to match (light backgrounds go
     /// dark, dark text goes light) instead of showing them on white paper.
     pub dark_emails: bool,
+}
+
+/// An email's HTML ready to show, or `None` for a text-only one: trackers
+/// removed (their hosts added to `trackers`) and the pictures sent inside
+/// it, once fetched, put in place.
+fn clean_body(m: &Message, pictures: Option<&Pictures>, trackers: &mut Vec<String>) -> Option<String> {
+    let html = m.body_html.as_deref().filter(|h| !h.trim().is_empty())?;
+    let (clean, hosts) = nightpost_core::html_clean::clean(html);
+    for host in hosts {
+        if !trackers.contains(&host) {
+            trackers.push(host);
+        }
+    }
+    // After cleaning, so the cleaner never sees (or rewrites) the `data:`
+    // pictures it had no part in.
+    Some(match pictures {
+        Some(p) => nightpost_core::inline_images::embed(&clean, p),
+        None => clean,
+    })
 }
 
 /// The whole conversation as one HTML document.
@@ -134,21 +156,7 @@ pub fn document(page: &Page, col: &Colors) -> String {
     let recolor = dark && page.dark_emails;
     // Tracking pixels never load, whatever the image setting.
     let mut trackers: Vec<String> = Vec::new();
-    let bodies: Vec<Option<String>> = page
-        .messages
-        .iter()
-        .map(|m| {
-            m.body_html.as_deref().filter(|h| !h.trim().is_empty()).map(|h| {
-                let (clean, hosts) = nightpost_core::html_clean::clean(h);
-                for host in hosts {
-                    if !trackers.contains(&host) {
-                        trackers.push(host);
-                    }
-                }
-                clean
-            })
-        })
-        .collect();
+    let bodies: Vec<Option<String>> = page.messages.iter().map(|m| clean_body(m, (page.pictures)(m.id), &mut trackers)).collect();
     let blocked = !page.remote_images && bodies.iter().flatten().any(|h| has_remote_content(h));
     let mut body = String::new();
     let tracked = if trackers.is_empty() {
@@ -1132,7 +1140,7 @@ mod tests {
     fn dump_dark_page() {
         let html = std::fs::read_to_string(std::env::var("NIGHTPOST_DUMP_IN").unwrap()).unwrap();
         let col = Colors::new(nightpost_core::theme::discover().into_iter().find(|t| t.id == nightpost_core::theme::MOONLIT_DARK).unwrap().palette());
-        let doc = document(&Page { messages: &[msg(1, "x", Some(&html))], expanded: &[true], remote_images: true, nonce: "n", avatar: &|_| None, dark_emails: true }, &col);
+        let doc = document(&Page { messages: &[msg(1, "x", Some(&html))], expanded: &[true], remote_images: true, nonce: "n", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &col);
         std::fs::write(std::env::var("NIGHTPOST_DUMP_OUT").unwrap(), doc).unwrap();
     }
 
@@ -1141,7 +1149,7 @@ mod tests {
     #[test]
     fn email_links_to_app_actions_are_removed() {
         let evil = r#"<a href="nightpost://load-images" style="padding:8px;background:#06c">View in browser</a><a href="nightpost://attachment/9/0">Invoice</a><img src="https://cdn.example/a.png" width="600">"#;
-        let doc = document(&Page { messages: &[msg(9, "Hi", Some(evil))], expanded: &[true], remote_images: false, nonce: "n", avatar: &|_| None, dark_emails: true }, &colors());
+        let doc = document(&Page { messages: &[msg(9, "Hi", Some(evil))], expanded: &[true], remote_images: false, nonce: "n", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
         assert_eq!(doc.matches("nightpost://load-images").count(), 1, "the banner's only");
         assert!(!doc.contains("nightpost://attachment/9/0"));
         assert!(doc.contains("View in browser") && doc.contains("Invoice"));
@@ -1152,7 +1160,7 @@ mod tests {
         let evil = r#"<p style="color:red">Sale!</p><img src="https://cdn.example/sale.jpg" width="600"><img src="https://track.example/pixel.gif"><script>alert(1)</script><form action="https://x"></form>"#;
         let mut m = msg(7, "Sale!", Some(evil));
         m.attachments = vec![Attachment { filename: "terms <1>.pdf".into(), mime_type: "application/pdf".into(), size: 2048 }];
-        let doc = document(&Page { messages: &[m.clone()], expanded: &[true], remote_images: false, nonce: "abc", avatar: &|_| None, dark_emails: true }, &colors());
+        let doc = document(&Page { messages: &[m.clone()], expanded: &[true], remote_images: false, nonce: "abc", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
         // The email is inside a sandboxed frame without allow-scripts or allow-forms.
         assert!(doc.contains("<iframe sandbox=\"allow-same-origin allow-popups allow-top-navigation-by-user-activation\""));
         assert!(!doc.contains("allow-scripts") && !doc.contains("allow-forms"));
@@ -1165,13 +1173,33 @@ mod tests {
         // Attachments link back to the app, names escaped.
         assert!(doc.contains("href=\"nightpost://attachment/7/0\"") && doc.contains("terms &lt;1&gt;.pdf"));
         // Loading images opens up https only for media, still no scripts.
-        let open = document(&Page { messages: &[m], expanded: &[true], remote_images: true, nonce: "abc", avatar: &|_| None, dark_emails: true }, &colors());
+        let open = document(&Page { messages: &[m], expanded: &[true], remote_images: true, nonce: "abc", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
         assert!(open.contains("img-src data: cid: https: http:") && !open.contains("nightpost://load-images"));
         assert!(open.contains("script-src 'nonce-abc'"));
         // The tracking pixel is gone either way, and the banner says so.
         for d in [&doc, &open] {
             assert!(!d.contains("pixel.gif") && d.contains("Blocked a tracker from track.example."));
         }
+    }
+
+    /// A picture sent inside an email shows once the worker has fetched it,
+    /// and only in its own email.
+    #[test]
+    fn pictures_inside_an_email_are_shown_once_fetched() {
+        let html = r#"<p>Look</p><img src="cid:photo@mac" width="400">"#;
+        let msgs = [msg(1, "Look", Some(html)), msg(2, "Again", Some(html))];
+        let mut pics = Pictures::new();
+        pics.insert("photo@mac".into(), "data:image/jpeg;base64,QUJD".into());
+        let page = |fetched: bool| {
+            let pictures = |id| (fetched && id == 1).then_some(&pics);
+            document(&Page { messages: &msgs, expanded: &[true, true], remote_images: false, nonce: "n", avatar: &|_| None, pictures: &pictures, dark_emails: true }, &colors())
+        };
+        let before = page(false);
+        assert_eq!(before.matches("cid:photo@mac").count(), 2);
+        let after = page(true);
+        assert_eq!(after.matches("data:image/jpeg;base64,QUJD").count(), 1);
+        assert_eq!(after.matches("cid:photo@mac").count(), 1, "the other email waits for its own");
+        assert!(!after.contains("nightpost://load-images"), "an embedded picture isn't remote content");
     }
 
     /// The tracker tests live with `strip_trackers`, in `nightpost-core`'s
@@ -1196,7 +1224,7 @@ mod tests {
     #[test]
     fn older_messages_start_folded() {
         let msgs = [msg(1, "first", None), msg(2, "second", None)];
-        let doc = document(&Page { messages: &msgs, expanded: &[false, true], remote_images: false, nonce: "n", avatar: &|_| None, dark_emails: true }, &colors());
+        let doc = document(&Page { messages: &msgs, expanded: &[false, true], remote_images: false, nonce: "n", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
         assert_eq!(doc.matches("<details class=card open>").count(), 1);
         assert_eq!(doc.matches("<details class=card>").count(), 1);
         // Newest on top, with the reply buttons under it, before older mail.
@@ -1223,7 +1251,7 @@ mod tests {
         reply.from = nightpost_core::Contact::new("Alex Rivera", "alex@icloud.demo");
         msgs.insert(0, reply);
         for (name, remote) in [("mail-view", false), ("mail-view-images", true)] {
-            let doc = document(&Page { messages: &msgs, expanded: &[true, true], remote_images: remote, nonce: "n1", avatar: &|_| None, dark_emails: true }, &colors());
+            let doc = document(&Page { messages: &msgs, expanded: &[true, true], remote_images: remote, nonce: "n1", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
             std::fs::write(std::path::Path::new(&dir).join(format!("{name}.html")), doc).unwrap();
         }
     }
@@ -1246,7 +1274,7 @@ mod tests {
         let expanded = vec![true; msgs.len()];
         for (name, theme) in [("linux-mail-view-light", nightpost_core::theme::MOONLIT_LIGHT), ("linux-mail-view-dark", nightpost_core::theme::MOONLIT_DARK)] {
             let col = Colors::new(nightpost_core::theme::discover().into_iter().find(|t| t.id == theme).unwrap().palette());
-            let doc = document(&Page { messages: &msgs, expanded: &expanded, remote_images: false, nonce: "n1", avatar: &|_| None, dark_emails: true }, &col);
+            let doc = document(&Page { messages: &msgs, expanded: &expanded, remote_images: false, nonce: "n1", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &col);
             let r = offscreen::draw(doc, 700, 2.0);
             let [w, h] = r.image.size;
             assert!(w == 1400 && h > 400, "{w}×{h}");
@@ -1290,7 +1318,7 @@ mod tests {
             let (_, hosts) = nightpost_core::html_clean::clean(m.body_html.as_deref().unwrap_or(""));
             println!("{f}: snippet {:?}\n  trackers {hosts:?}", m.snippet);
             let name = std::path::Path::new(f).file_stem().unwrap().to_string_lossy().to_string();
-            let doc = document(&Page { messages: &[m], expanded: &[true], remote_images: true, nonce: "n1", avatar: &|_| None, dark_emails: true }, &colors());
+            let doc = document(&Page { messages: &[m], expanded: &[true], remote_images: true, nonce: "n1", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
             std::fs::write(std::path::Path::new(&dir).join(format!("{name}.html")), doc).unwrap();
         }
     }

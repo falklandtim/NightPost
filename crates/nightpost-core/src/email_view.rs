@@ -128,7 +128,9 @@ pub fn mark_images(html: &str) -> (String, Vec<ImageRef>) {
     (out, images)
 }
 
-fn tag_end(html: &str, start: usize) -> usize {
+/// Where the tag starting at `start` ends (just past its `>`), skipping `>`
+/// inside quoted attributes; the end of `html` if it never closes.
+pub(crate) fn tag_end(html: &str, start: usize) -> usize {
     let mut quote = None;
     for (j, c) in html[start..].char_indices() {
         match (quote, c) {

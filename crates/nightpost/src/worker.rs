@@ -45,6 +45,9 @@ pub enum Cmd {
     DeleteDraft(DraftRef),
     /// Fetch a message's raw source for "Show original".
     ShowOriginal(Box<Message>),
+    /// Fetch a message again for the pictures sent inside it (`cid:`), so
+    /// the reading pane can show them.
+    InlinePictures(Box<Message>),
     /// Verify credentials, save the password to the keychain, then add.
     AddAccount(Box<Account>, String),
     /// Download attachment `usize` of a message (or use the cached copy),
@@ -133,7 +136,7 @@ impl Cmd {
             | Cmd::Unsnooze(a, ..)
             | Cmd::SyncPins(a) => Some(*a),
             Cmd::TabChange(_, moved) => moved.as_ref().map(|m| m.0),
-            Cmd::OpenDraft(m) | Cmd::ShowOriginal(m) | Cmd::Attachment(m, ..) => Some(m.account_id),
+            Cmd::OpenDraft(m) | Cmd::ShowOriginal(m) | Cmd::InlinePictures(m) | Cmd::Attachment(m, ..) => Some(m.account_id),
             _ => None,
         }
     }
@@ -297,6 +300,9 @@ pub enum Event {
     DraftSaved(u64, Result<Box<Message>, String>),
     /// A message's raw source: (subject, text).
     Original(String, Result<String, String>),
+    /// The pictures inside a message, as `data:` URLs by Content-ID, or why
+    /// they couldn't be fetched.
+    InlinePictures(MessageId, Result<nightpost_core::inline_images::Pictures, String>),
     /// A draft is ready to edit (or couldn't be opened).
     DraftReady(Box<Message>, Result<nightpost_core::engine::DraftParts, String>),
     /// A sender's picture (by lowercase address), or `None`: use the letter.
@@ -592,6 +598,24 @@ fn open_url(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The whole of message `m` as the server has it (for Show original and
+/// the pictures sent inside it). Blocks on the network.
+fn server_copy(store: &Store, m: &Message) -> anyhow::Result<Vec<u8>> {
+    let account = store.account(m.account_id)?.ok_or_else(|| anyhow::anyhow!("the account no longer exists"))?;
+    if account.demo {
+        anyhow::bail!("demo messages aren't on a server");
+    }
+    engine::fetch_raw(store, &account, m)
+}
+
+/// The pictures sent inside message `m` (`cid:`), fetched from the server.
+/// Failing only leaves a broken picture, so the caller shows no toast: the
+/// reading pane asks again the next time the email is opened.
+fn inline_pictures(store: &Store, m: &Message) -> anyhow::Result<nightpost_core::inline_images::Pictures> {
+    let wanted = nightpost_core::inline_images::referenced(m.body_html.as_deref().unwrap_or(""));
+    nightpost_core::inline_images::pictures(&server_copy(store, m)?, &wanted)
+}
+
 /// Fetch (or reuse) an attachment, then do `what` with it. Returns a
 /// message to show when there's something to say.
 fn attachment(store: &Store, m: &Message, index: usize, what: AttachmentDo) -> anyhow::Result<Option<String>> {
@@ -822,13 +846,11 @@ fn run_action(db: &std::path::Path, cmd: Cmd, ev: &Sender<Event>, sync_tx: &Send
                 r.map_err(|e| e.context("Couldn't delete the draft"))?;
             }
             Cmd::ShowOriginal(m) => {
-                let r = account(m.account_id).and_then(|acc| {
-                    if acc.demo {
-                        anyhow::bail!("demo messages have no original on a server");
-                    }
-                    engine::fetch_raw(&store, &acc, &m)
-                });
+                let r = server_copy(&store, &m);
                 let _ = ev.send(Event::Original(m.subject.clone(), r.map(|raw| String::from_utf8_lossy(&raw).into_owned()).map_err(|e| format!("{e:#}"))));
+            }
+            Cmd::InlinePictures(m) => {
+                let _ = ev.send(Event::InlinePictures(m.id, inline_pictures(&store, &m).map_err(|e| format!("{e:#}"))));
             }
             Cmd::OpenDraft(m) => {
                 let r = account(m.account_id).and_then(|acc| engine::open_draft(&store, &acc, &m)).map_err(|e| format!("Couldn't open the draft: {e:#}"));

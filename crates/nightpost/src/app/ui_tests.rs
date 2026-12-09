@@ -1391,6 +1391,41 @@ fn welcome_screen() {
     save(&mut h, "welcome");
 }
 
+/// Linux, Blitz chosen: a picture sent inside an email (`cid:`) is drawn
+/// once the worker has fetched it, and the email grows to fit.
+#[cfg(target_os = "linux")]
+#[test]
+fn blitz_shows_pictures_inside_an_email_once_fetched() {
+    use base64::Engine;
+    let mut h = harness_with(theme::MOONLIT_LIGHT, |app| {
+        app.blitz = Some(super::blitz_body::Bodies::new());
+        app.load_images = false;
+    });
+    h.run_steps(3);
+    let idx = h.state().rows.iter().position(|r| r.t.subject.contains("November roast")).unwrap();
+    h.state_mut().select(idx);
+    // Demo emails have none, so give the open one a picture sent inside it.
+    let id = {
+        let open = h.state_mut().open.as_mut().unwrap();
+        let m = open.messages.iter_mut().find(|m| m.body_html.is_some()).unwrap();
+        m.body_html = Some("<p style='margin:0'>Our new blend</p><img src='cid:roast@demo' style='display:block'>".into());
+        m.id
+    };
+    h.run_steps(3);
+    let before = h.state().blitz.as_ref().and_then(|b| b.shown_at(id)).expect("Blitz drew the email").height();
+    // What the worker sends back once it has fetched the email.
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(300, 200, image::Rgba([120, 70, 40, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut pics = nightpost_core::inline_images::Pictures::new();
+    pics.insert("roast@demo".into(), format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png)));
+    h.state_mut().inline_pictures.insert(id, None);
+    h.state_mut().pictures_arrived(id, Ok(pics));
+    h.run_steps(3);
+    let after = h.state().blitz.as_ref().and_then(|b| b.shown_at(id)).expect("Blitz drew the email").height();
+    save(&mut h, "blitz-inline-picture");
+    assert!(after >= before + 150.0, "the email grew from {before} to {after} to fit the picture");
+}
+
 /// Linux, Blitz chosen: the newsletter is drawn by Blitz in the message card,
 /// and dragging across it selects text that Ctrl+C copies.
 #[cfg(target_os = "linux")]

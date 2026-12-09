@@ -375,7 +375,7 @@ pub fn tag_attr(tag: &str, name: &str) -> Option<String> {
 }
 
 /// The tag with attribute `name` given a new value, or removed (`None`).
-fn set_attr(tag: &str, name: &str, value: Option<&str>) -> String {
+pub(crate) fn set_attr(tag: &str, name: &str, value: Option<&str>) -> String {
     let Some(a) = find_attr(tag, name) else { return tag.to_string() };
     let new = value.map(|v| format!("{name}=\"{}\"", v.replace('"', "&quot;"))).unwrap_or_default();
     format!("{}{new}{}", &tag[..a.start], &tag[a.end..])

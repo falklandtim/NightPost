@@ -73,12 +73,13 @@ impl NightPostApp {
                 #[cfg(target_os = "linux")]
                 if let Some(b) = blitz.as_deref_mut() {
                     b.keep_only(&open.messages);
+                    ask_for_pictures(&mut self.inline_pictures, open, &self.accounts, &self.worker);
                 }
                 // An HTML body drawn by Blitz, if that's the engine; false shows the text.
                 let mut html = |ui: &mut egui::Ui, m: &Message| -> bool {
                     #[cfg(target_os = "linux")]
                     if let Some(b) = blitz.as_deref_mut() {
-                        return b.show(ui, &col, m, remote);
+                        return b.show(ui, &col, m, remote, self.inline_pictures.get(&m.id).and_then(Option::as_ref));
                     }
                     let _ = (ui, m, remote);
                     false
@@ -226,6 +227,16 @@ impl NightPostApp {
         }
     }
 
+    /// The worker has fetched the pictures inside email `id`. They're kept
+    /// only if it's still open (its entry goes when another conversation
+    /// opens). On failure the entry stays empty: a broken picture, tried
+    /// again the next time the conversation is opened.
+    pub(super) fn pictures_arrived(&mut self, id: MessageId, r: Result<nightpost_core::inline_images::Pictures, String>) {
+        if let (Some(slot), Ok(p)) = (self.inline_pictures.get_mut(&id), r) {
+            *slot = Some(p);
+        }
+    }
+
     /// Put the web view over the reading pane, or hide it while something
     /// egui draws (a menu, Preferences) would be underneath it.
     pub(super) fn place_mail_view(&mut self, ctx: &egui::Context) {
@@ -244,6 +255,7 @@ impl NightPostApp {
             view.hide();
             return;
         }
+        let pictures = ask_for_pictures(&mut self.inline_pictures, open, &self.accounts, &self.worker);
         let col = &self.colors;
         let key = (open.account_id, open.thread_key.clone());
         let remote = self.load_images || self.remote_images.contains(&key);
@@ -251,14 +263,19 @@ impl NightPostApp {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let faces: Vec<bool> = open.messages.iter().map(|m| self.faces.texture(&m.from.email).is_some()).collect();
-            (&key, remote, &self.theme_id, col.p.dark, self.dark_emails, open.messages.iter().map(|m| (m.id, m.starred, m.attachments.len())).collect::<Vec<_>>(), faces).hash(&mut h);
+            (&key, remote, &self.theme_id, col.p.dark, self.dark_emails, open.messages.iter().map(|m| (m.id, m.starred, m.attachments.len())).collect::<Vec<_>>(), faces, pictures).hash(&mut h);
             h.finish()
         };
         let faces = &self.faces;
+        let inline = &self.inline_pictures;
         let dark_emails = self.dark_emails;
         view.show(ctx, rect, ctx.zoom_factor(), page_key, || {
             let nonce = nightpost_core::mail_html::nonce();
-            crate::mail_view::document(&crate::mail_view::Page { messages: &open.messages, expanded: &open.expanded, remote_images: remote, nonce: &nonce, avatar: &|e| faces.data_uri(e), dark_emails }, col)
+            let pictures = |id| inline.get(&id).and_then(Option::as_ref);
+            crate::mail_view::document(
+                &crate::mail_view::Page { messages: &open.messages, expanded: &open.expanded, remote_images: remote, nonce: &nonce, avatar: &|e| faces.data_uri(e), pictures: &pictures, dark_emails },
+                col,
+            )
         });
     }
 
@@ -572,4 +589,28 @@ pub(super) fn human_size(b: usize) -> String {
         1024..=1_048_575 => format!("{:.0} KB", b as f64 / 1024.0),
         _ => format!("{:.1} MB", b as f64 / 1_048_576.0),
     }
+}
+
+/// Ask the worker, once per email, for the pictures sent inside the open
+/// conversation's emails (`cid:`), which the synced copy doesn't hold.
+/// Returns how many emails' pictures have arrived, so the page is drawn
+/// again when one does. Only this conversation's pictures are kept, so
+/// memory doesn't grow as you read; opening one again fetches them again.
+fn ask_for_pictures(asked: &mut HashMap<MessageId, Option<nightpost_core::inline_images::Pictures>>, open: &OpenThread, accounts: &[Account], worker: &Worker) -> usize {
+    asked.retain(|id, _| open.messages.iter().any(|m| m.id == *id));
+    for m in &open.messages {
+        if asked.contains_key(&m.id) {
+            continue;
+        }
+        let wanted = nightpost_core::inline_images::referenced(m.body_html.as_deref().unwrap_or(""));
+        // Demo accounts have no server to fetch from.
+        let demo = accounts.iter().any(|a| a.id == m.account_id && a.demo);
+        if wanted.is_empty() || demo {
+            asked.insert(m.id, Some(Default::default()));
+        } else {
+            asked.insert(m.id, None);
+            worker.send(Cmd::InlinePictures(Box::new(m.clone())));
+        }
+    }
+    asked.values().filter(|p| p.as_ref().is_some_and(|p| !p.is_empty())).count()
 }

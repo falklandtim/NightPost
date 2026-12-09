@@ -396,6 +396,10 @@ pub struct NightPostApp {
     web_rect: Option<egui::Rect>,
     /// Conversations whose remote images the user chose to load.
     remote_images: HashSet<(AccountId, String)>,
+    /// The pictures sent inside the open conversation's emails (`cid:`):
+    /// `None` while they're being fetched (or if that failed), empty for an
+    /// email with none.
+    inline_pictures: HashMap<MessageId, Option<nightpost_core::inline_images::Pictures>>,
     /// Keys pressed in the web view, fed to egui next frame.
     pending_input: Vec<egui::Event>,
     /// Touchpad momentum, which Wayland leaves to the app (the Mac adds its own).
@@ -599,6 +603,7 @@ impl NightPostApp {
             folder_dialog: None,
             web_rect: None,
             remote_images: HashSet::new(),
+            inline_pictures: HashMap::new(),
             pending_input: vec![],
             #[cfg(target_os = "linux")]
             momentum: Default::default(),

@@ -7,7 +7,8 @@
 //! conversation (the "Load remote images" setting, or "Load images"). That's
 //! what WebKit's Content Security Policy allows too (`mail_html::csp`).
 //! Everything else is refused with an empty answer, so Blitz never waits on
-//! it. `cid:` pictures aren't loaded yet.
+//! it. Pictures sent inside the email (`cid:`) arrive here as `data:`
+//! pictures: the worker fetches them and `blitz_body` puts them in first.
 //!
 //! Fetches go through `nightpost_core::email_view::fetch`: never this
 //! machine or the local network (`net_guard`), at most 8 MB, a generic

@@ -30,6 +30,7 @@ nightpost (binary)
         ├── snooze_sync.rs the state kept on each server (snoozes, pins, tabs)
         ├── smtp.rs, oauth.rs, credentials.rs, parse.rs, category.rs
         ├── mail_html.rs   reading and writing HTML: the email page's policy, quotes, drafts made safe to edit
+        ├── inline_images.rs  pictures sent inside an email (`cid:`), as `data:` URLs for the reading pane
         ├── mcp.rs         the MCP server
         ├── flatpak.rs     running as a Flatpak: the MCP command, and the one-time copy of an installed copy's data
         └── theme.rs       Mailspring-compatible themes
@@ -124,6 +125,7 @@ Colours come from the theme (`style::Colors`, built from a Mailspring-style pale
 - **HTML email** (`mail_view.rs`): one page per conversation, each email body in a sandboxed `<iframe>` under a strict Content Security Policy. The page's own small script sizes frames, recolours emails for dark themes, forwards shortcut keys and draws the attachment menu. Clicks come back as `nightpost://` links.
   - On the Mac it's a native WebKit view laid over the reading pane.
   - On Linux an egui window can't hold a web view on Wayland, so WebKitGTK 6.0 draws the page in a GTK 4 window that's never shown. The app shows it as a picture and maps clicks to a list of targets (links, folds, attachments).
+  - Pictures sent inside an email (`cid:`) aren't in the synced copy. When an open email refers to some, the reader sends `Cmd::InlinePictures`; the worker fetches the whole email again and returns them as `data:` URLs (`inline_images.rs`), which the page puts in place, and the page is drawn again. Blitz gets the same pictures, put in before it lays the email out. They're kept only while the conversation is open.
 - **Composer** (`composer.rs` + `web_host.rs`): a formatted editor in its own native window (WebKit or WebKitGTK), talking to the app through `postMessage`. Where no web view is available, an egui composer is used.
 
 ## Testing
