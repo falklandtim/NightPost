@@ -41,7 +41,9 @@ const RAW_KEPT: usize = 4;
 
 /// The phone shows email on white paper, as the desktop does in a dark
 /// theme unless "dark emails" is on; the card around it follows the theme.
-const PAPER: &str = "html{background:#fff;} body{color:#1d1d1f;padding:2px 0;}";
+/// The folded quote's summary is styled inline; WebKit's triangle can only
+/// be hidden from a style sheet.
+const PAPER: &str = "html{background:#fff;} body{color:#1d1d1f;padding:2px 0;} .nightpost-fold>summary::-webkit-details-marker{display:none;}";
 
 /// A guess at a picture's type from its first bytes (the web view needs one).
 fn image_type(data: &[u8]) -> &'static str {
@@ -56,10 +58,12 @@ fn image_type(data: &[u8]) -> &'static str {
 }
 
 
-/// The page for `m`'s HTML, or `None` when it has only text.
+/// The page for `m`'s HTML, or `None` when it has only text. Earlier
+/// messages quoted at the end are folded behind "•••".
 pub(crate) fn page(m: &Message, remote_images: bool) -> Option<MessagePage> {
     let html = m.body_html.as_deref().filter(|h| !h.trim().is_empty())?;
     let (clean, trackers) = nightpost_core::html_clean::clean(html);
+    let clean = nightpost_core::quotes::fold_html(&clean);
     let remote_hidden = !remote_images && has_remote_content(&clean);
     // Nothing on the phone runs by it (JavaScript is off), but the policy needs one.
     let policy = mail_html::csp(&mail_html::nonce(), remote_images);

@@ -50,6 +50,15 @@ const NEWSLETTER_HTML: &str = r##"<!doctype html><html><head><style>
 <script>document.body.innerHTML = 'hacked';</script>
 </body></html>"##;
 
+/// A reply written in Gmail, quoting the conversation under it, to show
+/// the quote folded away behind "•••".
+const DINNER_REPLY_ID: &str = "dinner-3@chen.family";
+const DINNER_REPLY_HTML: &str = r#"<div dir="ltr">Already done 😄 Table for four under Chen. See you then!<div><br></div><div>M</div></div><br>
+<div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Fri, Alex Rivera &lt;alex@icloud.demo&gt; wrote:<br></div>
+<blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">We'd love to! 7 works. Should I book?<br><br>Alex<br><br>
+On Thu, Maya Chen &lt;maya@chen.family&gt; wrote:<br>
+<blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">Hey Alex!<br><br>Are you and Sam free for dinner this Saturday? We're thinking of trying the new Basque place on Elm St around 7.<br><br>Let me know!<br>Maya</blockquote></blockquote></div>"#;
+
 const ME_PERSONAL: (&str, &str) = ("Alex Rivera", "alex@icloud.demo");
 const ME_WORK: (&str, &str) = ("Alex Rivera", "alex.rivera@gmail.demo");
 
@@ -73,7 +82,7 @@ fn personal() -> Vec<Seed> {
             from: ME_PERSONAL,
             to: ("Maya Chen", "maya@chen.family"),
             subject: "Re: Dinner on Saturday?",
-            body: "We'd love to! 7 works. Should I book?\n\nAlex",
+            body: "We'd love to! 7 works. Should I book?\n\nAlex\n\nOn Thu, Maya Chen <maya@chen.family> wrote:\n> Hey Alex!\n>\n> Are you and Sam free for dinner this Saturday? We're thinking of trying the new Basque place on Elm St around 7.\n>\n> Let me know!\n> Maya",
             hours_ago: 28,
             id: "dinner-2@icloud.demo",
             reply_to: Some("dinner-1@chen.family"),
@@ -86,9 +95,9 @@ fn personal() -> Vec<Seed> {
             from: ("Maya Chen", "maya@chen.family"),
             to: ME_PERSONAL,
             subject: "Re: Dinner on Saturday?",
-            body: "Already done 😄 Table for four under Chen. See you then!\n\nM",
+            body: "Already done 😄 Table for four under Chen. See you then!\n\nM\n\nOn Fri, Alex Rivera <alex@icloud.demo> wrote:\n> We'd love to! 7 works. Should I book?\n>\n> Alex",
             hours_ago: 2,
-            id: "dinner-3@chen.family",
+            id: DINNER_REPLY_ID,
             reply_to: Some("dinner-2@icloud.demo"),
             unread: true,
             starred: false,
@@ -292,7 +301,11 @@ fn seed_account(store: &Store, account: &Account, seeds: Vec<Seed>, roles: &[(&s
             date: Utc::now() - Duration::hours(s.hours_ago),
             snippet: crate::parse::make_snippet(s.body),
             body_text: s.body.to_string(),
-            body_html: (s.id == NEWSLETTER_ID).then(|| NEWSLETTER_HTML.to_string()),
+            body_html: match s.id {
+                NEWSLETTER_ID => Some(NEWSLETTER_HTML.to_string()),
+                DINNER_REPLY_ID => Some(DINNER_REPLY_HTML.to_string()),
+                _ => None,
+            },
             attachments: s
                 .attachment
                 .map(|f| vec![Attachment { filename: f.into(), mime_type: "application/octet-stream".into(), size: 482_113 }])

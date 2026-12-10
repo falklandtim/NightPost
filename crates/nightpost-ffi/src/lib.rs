@@ -161,10 +161,23 @@ pub struct MessageInfo {
     /// The plain-text body. HTML email comes later, through a sandboxed
     /// WKWebView, as on the Mac.
     pub body_text: String,
+    /// `body_text` split into what's new and what's quoted from earlier
+    /// messages, to fold the quotes away. One part when there's no quote.
+    pub body_parts: Vec<TextPart>,
     pub has_html: bool,
     pub attachments: Vec<AttachmentInfo>,
     pub unread: bool,
     pub starred: bool,
+}
+
+/// A run of lines from a plain-text email (see
+/// [`nightpost_core::quotes::text_parts`]).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TextPart {
+    /// The lines, without blank lines at either end.
+    pub text: String,
+    /// Quoted from an earlier message: shown folded, behind "•••".
+    pub quoted: bool,
 }
 
 /// How a sync went for one account.
@@ -496,6 +509,7 @@ fn message_info(m: nightpost_core::Message) -> MessageInfo {
         recipients: m.to.iter().chain(&m.cc).map(|c| if c.name.is_empty() { c.email.clone() } else { format!("{} <{}>", c.name, c.email) }).collect(),
         date: m.date.timestamp(),
         subject: m.subject,
+        body_parts: nightpost_core::quotes::text_parts(&m.body_text).into_iter().map(|p| TextPart { text: p.text, quoted: p.quoted }).collect(),
         body_text: m.body_text,
         has_html: m.body_html.is_some(),
         attachments: m.attachments.into_iter().map(|a| AttachmentInfo { filename: a.filename, mime_type: a.mime_type, size: a.size as u64 }).collect(),

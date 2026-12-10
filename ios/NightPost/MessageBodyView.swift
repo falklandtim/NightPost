@@ -3,8 +3,9 @@
 // The page comes from the core (crates/nightpost-ffi/src/reader.rs): tracking
 // pixels stripped, a strict Content Security Policy, nothing remote until
 // "Load images". The web view runs no JavaScript from the email; the app's
-// own measuring script still runs (WebKit allows the app's scripts with
-// content JavaScript off). Links leave the page: web links open in Safari,
+// own measuring scripts still run (WebKit allows the app's scripts with
+// content JavaScript off). Quoted earlier messages come folded in a
+// <details> (nightpost_core::quotes), which opens without any script. Links leave the page: web links open in Safari,
 // mailto: links open the composer. Pictures sent inside the email (cid:)
 // are fetched through the core.
 
@@ -89,6 +90,10 @@ struct HTMLView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.setURLSchemeHandler(context.coordinator.pictures, forURLScheme: "cid")
         config.dataDetectorTypes = [.link, .phoneNumber, .address, .calendarEvent]
+        // The app's own script, in its own world (the email's stay off):
+        // measure the email, and report when a quote is folded or unfolded.
+        config.userContentController.addUserScript(WKUserScript(source: Self.foldScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        config.userContentController.add(FoldHeight(context.coordinator), contentWorld: .defaultClient, name: "fold")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.scrollView.isScrollEnabled = false
@@ -100,6 +105,23 @@ struct HTMLView: UIViewRepresentable {
         context.coordinator.loaded = html
         return web
     }
+
+    /// `npEnd()` is where the email ends: the top of an empty marker after
+    /// everything in it, plus the body's own padding below. The page's
+    /// size can't be trusted for this: an email page has no doctype, and
+    /// in that (quirks) mode it's never shorter than the view, and it lags
+    /// when the view shrinks. Folding or unfolding a quote reports the new
+    /// end (`toggle` doesn't bubble, so it's caught on its way down).
+    private static let foldScript = """
+    var npMark = document.createElement('div');
+    npMark.style.cssText = 'clear:both;height:0;margin:0;padding:0;border:0';
+    document.body.appendChild(npMark);
+    function npEnd() {
+      var below = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
+      return Math.ceil(npMark.getBoundingClientRect().top + window.scrollY + below);
+    }
+    document.addEventListener('toggle', function () { webkit.messageHandlers.fold.postMessage(npEnd()); }, true);
+    """
 
     func updateUIView(_ web: WKWebView, context: Context) {
         context.coordinator.parent = self
@@ -122,14 +144,34 @@ struct HTMLView: UIViewRepresentable {
             pictures = InlinePictures(model: parent.model, messageId: parent.messageId)
         }
 
-        /// Follow the page's height as it lays out and pictures arrive.
+        /// Follow the email's height as it lays out and pictures arrive. A
+        /// change in the page's size is the cue to measure (`npEnd`); the
+        /// size itself is used only until the app's script has loaded.
         func watch(_ web: WKWebView) {
-            sizeWatch = web.scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, change in
+            sizeWatch = web.scrollView.observe(\.contentSize, options: [.new]) { [weak self, weak web] _, change in
                 guard let h = change.newValue?.height, h > 0 else { return }
                 Task { @MainActor in
-                    if abs((self?.parent.height ?? 0) - h) > 1 { self?.parent.height = h }
+                    guard let self, let web else { return }
+                    web.evaluateJavaScript("npEnd()", in: nil, in: .defaultClient) { result in
+                        if case .success(let end as NSNumber) = result {
+                            self.setHeight(CGFloat(end.doubleValue))
+                        } else if h > self.parent.height {
+                            self.setHeight(h)
+                        }
+                    }
                 }
             }
+        }
+
+        /// A quote was folded or unfolded: take the email's new height. The
+        /// size watch alone would miss a fold closing, since the page's
+        /// size doesn't shrink with it.
+        func foldChanged(height: CGFloat) {
+            setHeight(height)
+        }
+
+        private func setHeight(_ height: CGFloat) {
+            if height > 0, abs(parent.height - height) > 1 { parent.height = height }
         }
 
         func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
@@ -160,6 +202,22 @@ struct HTMLView: UIViewRepresentable {
                 break
             }
         }
+    }
+}
+
+/// Passes the page's fold messages on, holding the coordinator weakly:
+/// the web view's content controller keeps its handlers for good, and a
+/// strong hold would keep the coordinator and its view alive with it.
+private final class FoldHeight: NSObject, WKScriptMessageHandler {
+    weak var coordinator: HTMLView.Coordinator?
+
+    init(_ coordinator: HTMLView.Coordinator) {
+        self.coordinator = coordinator
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let height = (message.body as? NSNumber)?.doubleValue else { return }
+        MainActor.assumeIsolated { coordinator?.foldChanged(height: CGFloat(height)) }
     }
 }
 

@@ -1,5 +1,6 @@
-// One conversation: each email as a card, oldest first. HTML email shows
-// in a sandboxed web view (MessageBodyView), plain text as text.
+// One conversation: each email as a card, newest first, as on the desktop.
+// HTML email shows in a sandboxed web view (MessageBodyView), plain text
+// as text. Earlier messages quoted under a reply fold away behind "•••".
 // Attachments open in Quick Look, where they can be shared or saved to
 // Files. Reply, Reply All and Forward answer the newest email. The folder
 // button files it (MoveSheet): a folder, labels, an Inbox tab.
@@ -29,7 +30,9 @@ struct ThreadView: View {
                 Text(row.subject.isEmpty ? "(no subject)" : row.subject)
                     .font(.title3.weight(.semibold))
                     .padding(.horizontal)
-                ForEach(messages, id: \.id) { m in
+                // Newest first, as on the desktop: `messages` stays oldest
+                // first, so `last` is the one to answer.
+                ForEach(messages.reversed(), id: \.id) { m in
                     MessageCard(message: m, collapsed: m.id != messages.last?.id && !m.unread)
                 }
             }
@@ -117,9 +120,7 @@ struct MessageCard: View {
                 if message.hasHtml {
                     MessageBodyView(message: message)
                 } else {
-                    Text(message.bodyText)
-                        .font(.body)
-                        .textSelection(.enabled)
+                    PlainBody(parts: message.bodyParts)
                 }
                 ForEach(Array(message.attachments.enumerated()), id: \.offset) { i, a in
                     Button { open(i) } label: {
@@ -190,5 +191,58 @@ struct MessageCard: View {
 
     private func firstLine(_ s: String) -> String {
         s.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+    }
+}
+
+/// A plain-text email: what's new as text, each quote from earlier
+/// messages folded behind "•••" (the desktop does the same).
+struct PlainBody: View {
+    let parts: [TextPart]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                if part.quoted {
+                    QuotedText(text: part.text)
+                } else {
+                    Text(part.text)
+                        .font(.body)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+/// Quoted text, hidden until "•••" is tapped.
+private struct QuotedText: View {
+    let text: String
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.snappy) { open.toggle() }
+            } label: {
+                Text("•••")
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 1)
+                    .background(.fill.secondary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(open ? "Hide quoted text" : "Show quoted text")
+            if open {
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(.quaternary).frame(width: 2)
+                    }
+            }
+        }
     }
 }

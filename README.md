@@ -148,7 +148,7 @@ Data lives in `~/Library/Application Support/co.timson.NightPost/` (override wit
 
 ## Not yet implemented
 
-Selecting text in an HTML email on Linux with the WebKit engine (choose Blitz to select it), and send-later or read receipts.
+Selecting text in an HTML email on Linux with the WebKit engine (choose Blitz to select it), folding the quoted earlier messages in an HTML email on the desktop (it folds them in plain-text email; the iPhone folds both), and send-later or read receipts.
 
 ## Snooze sync
 
@@ -169,7 +169,7 @@ Each change merges with what's on the server, and for any one conversation the n
 
 ## Plans
 
-- iPhone app: see [docs/ios.md](docs/ios.md). A first version builds (`ios/`): Sign in with Google for Gmail and Workspace, app passwords for other accounts, the unified list with swipes chosen as on the desktop (Settings → Swipes, with the desktop's defaults), each account's folders, HTML email with tracker blocking and attachments, a composer (formatting, links, attachments from Photos or Files, drafts on the server, contacts suggestions), snooze and pin that sync with the computers, moving and labelling from a Move sheet, Inbox tabs with sender rules that sync too (the tabs are the list's first row and scroll with it), a folder count by the spinner while it syncs (every account's folders added up, as they sync side by side), a folder you open syncs straight away rather than waiting its turn, and **shake to undo** a move (archive, Trash, spam or into a folder), as in Apple's Mail, or ⌘Z with a keyboard. Not yet run on a phone.
+- iPhone app: see [docs/ios.md](docs/ios.md). A first version builds (`ios/`): Sign in with Google for Gmail and Workspace, app passwords for other accounts, the unified list with swipes chosen as on the desktop (Settings → Swipes, with the desktop's defaults), each account's folders, conversations newest first as on the desktop, with the earlier messages quoted under each reply folded behind **•••** (tap to see them), HTML email with tracker blocking and attachments, a composer (formatting, links, attachments from Photos or Files, drafts on the server, contacts suggestions), snooze and pin that sync with the computers, moving and labelling from a Move sheet, Inbox tabs with sender rules that sync too (the tabs are the list's first row and scroll with it), a folder count by the spinner while it syncs (every account's folders added up, as they sync side by side), a folder you open syncs straight away rather than waiting its turn, and **shake to undo** a move (archive, Trash, spam or into a folder), as in Apple's Mail, or ⌘Z with a keyboard. Not yet run on a phone.
 
 ## Known issues
 

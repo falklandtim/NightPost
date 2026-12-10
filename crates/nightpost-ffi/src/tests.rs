@@ -283,6 +283,26 @@ fn html_email_gets_a_safe_page() {
 }
 
 #[test]
+fn quoted_messages_are_folded_away() {
+    let (mail, _) = demo();
+    let row = inbox(&mail).into_iter().find(|r| r.subject.contains("Dinner")).expect("the demo's dinner thread");
+    let msgs = message_ids(&mail, &row);
+    // Maya's reply, written in Gmail: what she wrote shows, the quote folds.
+    let reply = msgs.iter().find(|m| m.has_html).expect("an HTML reply");
+    let page = mail.message_page(reply.id, false).unwrap().unwrap();
+    let fold = page.html.find("<details class=\"nightpost-fold\">").expect("the quote is folded");
+    assert!(page.html[..fold].contains("Already done"), "what she wrote is above the fold");
+    assert!(page.html[fold..].contains("Should I book?"), "the quote is inside it");
+    assert!(page.html.contains("::-webkit-details-marker{display:none;}"));
+    // Alex's plain-text reply: new text, then the quote.
+    let text = msgs.iter().find(|m| m.body_text.starts_with("We'd love to")).expect("Alex's reply");
+    let parts: Vec<(bool, &str)> = text.body_parts.iter().map(|p| (p.quoted, p.text.as_str())).collect();
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    assert_eq!(parts[0], (false, "We'd love to! 7 works. Should I book?\n\nAlex"));
+    assert!(parts[1].0 && parts[1].1.starts_with("On Thu, Maya Chen"));
+}
+
+#[test]
 fn trackers_and_remote_pictures_are_held_back() {
     let raw = b"From: a@example.com\r\nTo: b@example.com\r\nSubject: Hi\r\nMessage-ID: <t1@example.com>\r\nContent-Type: text/html\r\n\r\n<p>Hi</p><img src=\"https://cdn.example.com/a.jpg\" width=600><img src=\"https://track.example.net/open.gif\" width=1 height=1>";
     let m = nightpost_core::parse::parse_message(raw, 1, 1, 1).unwrap();
