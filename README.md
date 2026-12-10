@@ -1,4 +1,4 @@
-# NightPost 🌱
+# NightPost 
 
 A fast, native email client written in Rust, inspired by [Mailspring](https://github.com/foundry376/mailspring).
 It has one binary with no Electron, a local SQLite cache and a built-in MCP server.
