@@ -65,6 +65,8 @@ Combine them, for example `from:anna has:attachment`. Press Esc to clear the sea
 
 Emails are shown as they were designed, with their layout, pictures and colours. In a conversation, older emails fold up; click one to open it.
 
+A reply usually carries the earlier messages quoted under it. NightPost folds them away behind **•••**, so you see only what's new; click **•••** to show them, and again to hide them. This works in formatted and plain-text email, on the Mac and Linux, with either email engine. A forwarded email, or a reply written in between the quoted lines, is left open so you don't miss anything.
+
 NightPost protects you while you read:
 
 - **Trackers are blocked.** Many emails contain an invisible picture that tells the sender when, and roughly where, you opened it. NightPost removes the ones it recognises, and a note above the email names the blocked tracker.

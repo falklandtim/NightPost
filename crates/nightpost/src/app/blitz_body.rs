@@ -8,6 +8,10 @@
 //! a drag sets Blitz's own text selection, which it paints, and Ctrl+C or the
 //! right-click menu copies it. Blitz runs no JavaScript.
 //!
+//! The earlier messages quoted at the end of a reply are folded behind
+//! "•••" (`quotes::fold_html`, a `<details>`, as in the WebKit view); a
+//! click on it opens or shuts the quote and fits the email to its new height.
+//!
 //! Every picture, style sheet or font an email asks for comes through
 //! `blitz_net::Net`: pictures written into the email, and web content only
 //! when it's allowed for the conversation, fetched off the UI thread.
@@ -201,6 +205,7 @@ impl Bodies {
     /// Lay out and paint a new body, or `None` if Blitz failed.
     fn build(&mut self, ctx: &egui::Context, id: MessageId, html: &str, width: f32, scale: f32, key: Key) -> Option<Body> {
         let (clean, _trackers) = nightpost_core::html_clean::clean(html);
+        let clean = nightpost_core::quotes::fold_html(&clean);
         let remote = nightpost_core::html_clean::has_remote_content(&clean);
         let page = page_html(&clean, key.recolor.as_ref());
         let fonts = self.fonts.get_or_insert_with(FontContext::default).clone();
@@ -256,7 +261,8 @@ impl Bodies {
             }
         }
         let hovered_link = resp.hover_pos().and_then(|p| link_at(&b.doc, at(p)));
-        if hovered_link.is_some() {
+        let hovered_fold = resp.hover_pos().and_then(|p| fold_at(&b.doc, at(p)));
+        if hovered_link.is_some() || hovered_fold.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         } else if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -266,6 +272,11 @@ impl Bodies {
             if b.doc.has_text_selection() {
                 b.doc.clear_text_selection();
                 b.dirty = true;
+            }
+            if let Some(fold) = hovered_fold {
+                if !toggle_fold(b, fold) {
+                    return None;
+                }
             }
         }
         let selected = b.doc.get_selected_text().filter(|t| !t.is_empty());
@@ -296,6 +307,15 @@ impl Bodies {
     #[cfg(test)]
     pub(super) fn shown_at(&self, id: MessageId) -> Option<egui::Rect> {
         self.bodies.get(&id).map(|b| b.shown_at)
+    }
+
+    /// Tests: where on screen the "•••" over message `id`'s quote was
+    /// drawn last frame, if it has one.
+    #[cfg(test)]
+    pub(super) fn fold_spot(&self, id: MessageId) -> Option<egui::Pos2> {
+        let b = self.bodies.get(&id)?;
+        let r = b.shown_at;
+        (0..r.height() as i32).find_map(|y| fold_at(&b.doc, (15.0, y as f32)).map(|_| r.min + egui::vec2(15.0, y as f32 + 2.0)))
     }
 
     /// Only one email holds a selection at a time, as in a browser.
@@ -330,6 +350,36 @@ fn height_limit(width: f32, scale: f32) -> f32 {
 fn set_height(doc: &mut BaseDocument, width: f32, height: f32, scale: f32) {
     doc.set_viewport(Viewport::new((width * scale).round() as u32, (height * scale).ceil() as u32, scale, ColorScheme::Light));
     doc.resolve(0.0);
+}
+
+/// Open or shut the quote fold `details`, and fit the body to its new
+/// height (taller or shorter), as `Bodies::build` first did. False if
+/// Blitz panicked.
+fn toggle_fold(b: &mut Body, details: NodeId) -> bool {
+    let scale = f32::from_bits(b.key.scale_bits);
+    let width = b.size.x;
+    let fitted = catch_unwind(AssertUnwindSafe(|| {
+        b.doc.toggle_details_open(details);
+        // The page fills at least its viewport, so it's measured in a short
+        // one, or a quote that was shut would leave the email as tall.
+        set_height(&mut b.doc, width, MEASURE_HEIGHT, scale);
+        // What was hidden may not have been styled, and so not recoloured.
+        if let Some(palette) = &b.key.recolor {
+            blitz_dark::recolor(&mut b.doc, palette, &mut b.recolored);
+        }
+        let full = b.doc.root_element().scroll_height().max(1.0);
+        let limit = height_limit(width, scale);
+        let height = full.min(limit);
+        set_height(&mut b.doc, width, height, scale);
+        (height, full > limit)
+    }));
+    let Ok((height, cut)) = fitted else {
+        return false;
+    };
+    b.size.y = height;
+    b.cut = cut;
+    b.dirty = true;
+    true
 }
 
 /// Lay a body out again after pictures arrived, growing it to fit them
@@ -461,6 +511,23 @@ fn link_at(doc: &BaseDocument, (x, y): (f32, f32)) -> Option<String> {
     None
 }
 
+/// The quote fold (its `<details>`) whose "•••" is at `(x, y)` (points
+/// within the email), if any. Only NightPost's own fold: an email's own
+/// `<details>` stays shut, as Blitz runs none of the email's behaviour.
+fn fold_at(doc: &BaseDocument, (x, y): (f32, f32)) -> Option<NodeId> {
+    let mut id = Some(doc.hit(x, y)?.node_id);
+    while let Some(node) = id.and_then(|i| doc.get_node(i)) {
+        if node.element_data().is_some_and(|e| e.name.local == local_name!("summary")) {
+            let parent = doc.get_node(node.parent?)?;
+            let ours = parent.element_data().is_some_and(|e| e.name.local == local_name!("details"))
+                && parent.attr(local_name!("class")).is_some_and(|c| c.split_whitespace().any(|c| c == nightpost_core::quotes::FOLD_CLASS));
+            return ours.then_some(parent.id);
+        }
+        id = node.parent;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,6 +569,28 @@ mod tests {
         assert!(b.doc.extend_text_selection_to_point(395.0, 10.0));
         let text = b.doc.get_selected_text().unwrap_or_default();
         assert!(text.starts_with("Example link and more"), "selected {text:?}");
+    }
+
+    /// The quote under a reply is folded behind "•••": a click there opens
+    /// it and the email grows to fit; another shuts it and it shrinks back.
+    /// Text elsewhere isn't the fold.
+    #[test]
+    fn a_quote_folds_and_opens_on_a_click() {
+        let quote = "<p style='margin:0;height:40px'>earlier</p>".repeat(10);
+        let html = format!(
+            "<div style='margin:0;font-size:20px'>See you at 7.</div><div class='gmail_quote'><div class='gmail_attr'>On Fri, Alex wrote:</div><blockquote class='gmail_quote' style='margin:0'>{quote}</blockquote></div>"
+        );
+        let (_, mut b) = body(&html);
+        let shut = b.size.y;
+        assert!(shut < 150.0, "folded: {shut} high");
+        assert_eq!(fold_at(&b.doc, (5.0, 10.0)), None, "the text above isn't the fold");
+        // The "•••" sits under the first line.
+        let fold = (20..120).find_map(|y| fold_at(&b.doc, (15.0, y as f32))).expect("the fold under the text");
+        assert!(toggle_fold(&mut b, fold));
+        assert!(b.size.y > shut + 390.0, "opened: {} after {shut}", b.size.y);
+        assert!(b.dirty, "and painted again");
+        assert!(toggle_fold(&mut b, fold));
+        assert!((b.size.y - shut).abs() < 1.0, "shut again: {} after {shut}", b.size.y);
     }
 
     #[test]

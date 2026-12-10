@@ -131,8 +131,9 @@ pub struct Page<'a> {
 }
 
 /// An email's HTML ready to show, or `None` for a text-only one: trackers
-/// removed (their hosts added to `trackers`) and the pictures sent inside
-/// it, once fetched, put in place.
+/// removed (their hosts added to `trackers`), the earlier messages quoted
+/// at its end folded behind "•••" (a `<details>`, see `quotes::fold_html`)
+/// and the pictures sent inside it, once fetched, put in place.
 fn clean_body(m: &Message, pictures: Option<&Pictures>, trackers: &mut Vec<String>) -> Option<String> {
     let html = m.body_html.as_deref().filter(|h| !h.trim().is_empty())?;
     let (clean, hosts) = nightpost_core::html_clean::clean(html);
@@ -141,8 +142,10 @@ fn clean_body(m: &Message, pictures: Option<&Pictures>, trackers: &mut Vec<Strin
             trackers.push(host);
         }
     }
+    let clean = nightpost_core::quotes::fold_html(&clean);
     // After cleaning, so the cleaner never sees (or rewrites) the `data:`
-    // pictures it had no part in.
+    // pictures it had no part in, and after folding, which skips emails
+    // over 4 MB: a big photo mustn't stop the quote folding.
     Some(match pictures {
         Some(p) => nightpost_core::inline_images::embed(&clean, p),
         None => clean,
@@ -394,20 +397,37 @@ function fit(f) {
     f.style.height = Math.max(d.documentElement.scrollHeight, d.body ? d.body.scrollHeight : 0) + 'px';
   } catch (e) {}
 }
+// Fit a frame that may need to get shorter: its page is never shorter than
+// the frame, so it's shrunk first, or measuring alone would never let it
+// close up again. Not on every resize: an email whose body is 100% high
+// would then resize for ever.
+function refit(f) { f.style.height = '0px'; fit(f); }
+// Once per email document: fit the frame to it as it changes, and pass
+// its keys on. Called on the frame's load and straight away, since a
+// small email can finish loading before this script runs.
+function watch(f) {
+  var d; try { d = f.contentDocument; } catch (e) { return; }
+  if (!d || !d.body || d.npWatched) return;
+  d.npWatched = true;
+  try { recolor(d); } catch (e) {}
+  // An earlier fit, before the page had its width, may have left it too tall.
+  refit(f);
+  try {
+    new ResizeObserver(function () { fit(f); }).observe(d.body);
+    d.addEventListener('keydown', forward);
+    // A quote folded or unfolded (see quotes.rs). An observer, not a
+    // 'toggle' listener: WebKit runs no listener in a frame sandboxed
+    // without scripts, even the parent page's. (Linux's hidden window runs
+    // no observers at all, so its click calls refit itself.)
+    var q = d.querySelector('details.nightpost-fold');
+    if (q) new ResizeObserver(function () { refit(f); }).observe(q);
+  } catch (e) {}
+  setTimeout(function () { refit(f); }, 300);
+}
 document.querySelectorAll('.html iframe').forEach(function (f) {
-  f.addEventListener('load', function () {
-    try { recolor(f.contentDocument); } catch (e) {}
-    fit(f);
-    try {
-      new ResizeObserver(function () { fit(f); }).observe(f.contentDocument.body);
-      f.contentDocument.addEventListener('keydown', forward);
-    } catch (e) {}
-    setTimeout(function () { fit(f); }, 300);
-  });
-});
-// Size them now too, and once everything (fonts, images) has loaded.
-document.querySelectorAll('.html iframe').forEach(function (f) {
-  try { if (f.contentDocument && f.contentDocument.readyState === 'complete') recolor(f.contentDocument); } catch (e) {}
+  f.addEventListener('load', function () { watch(f); });
+  try { if (f.contentDocument && f.contentDocument.readyState === 'complete') watch(f); } catch (e) {}
+  // Size it now too, and once everything (fonts, images) has loaded.
   fit(f);
 });
 window.addEventListener('load', function () {
@@ -662,6 +682,8 @@ mod offscreen {
         Link(String),
         /// An older message's header: fold it open or shut.
         Fold(usize),
+        /// The "•••" over the quote in email frame `usize`: show or hide it.
+        Quote(usize),
     }
 
     /// A clickable spot, in page (CSS) pixels.
@@ -811,6 +833,7 @@ mod offscreen {
                         match t.hit {
                             Hit::Link(url) => self.events.push(parse_action(&url).unwrap_or(ViewEvent::OpenLink(url))),
                             Hit::Fold(i) => request(Job::Fold(i), self.shared.clone(), ctx.clone()),
+                            Hit::Quote(i) => request(Job::Quote(i), self.shared.clone(), ctx.clone()),
                         }
                     } else if ctx.input(|i| i.pointer.secondary_clicked()) {
                         if let Hit::Link(url) = &t.hit {
@@ -866,6 +889,7 @@ mod offscreen {
     enum Job {
         Load { key: u64, width: u32, scale: f32, html: String },
         Fold(usize),
+        Quote(usize),
     }
 
     /// Hand a job to the GTK thread.
@@ -880,6 +904,9 @@ mod offscreen {
     /// never shown is never given a size either, so it's realised and the view
     /// sized by hand on every load; otherwise WebKit lays the page out at
     /// 0 × 0. Tested on KDE and Hyprland in trials/email-engines.
+    #[cfg(test)]
+    pub(super) use gtk_side::MEASURE;
+
     mod gtk_side {
         use super::{Hit, Job, Rendered, Shared, Target};
         use eframe::egui;
@@ -912,18 +939,28 @@ mod offscreen {
         pub fn run(job: Job, shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
             match job {
                 Job::Load { key, width, scale, html } => load(key, width, scale, html, shared, ctx),
-                Job::Fold(i) => {
-                    let gen = OFF.with(|o| {
-                        o.borrow().as_ref().map(|off| {
-                            let js = format!("(function(){{var d=document.querySelectorAll('details.card')[{i}]; if(d) d.open=!d.open; return '';}})()");
-                            off.view.evaluate_javascript(&js, None, None, None::<&gio::Cancellable>, |_| {});
-                            off.gen
-                        })
-                    });
-                    if let Some(gen) = gen {
-                        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || snapshot(gen));
-                    }
-                }
+                Job::Fold(i) => toggle(&format!("var d=document.querySelectorAll('details.card')[{i}];"), ""),
+                // The hidden window runs no ResizeObserver (it's never
+                // drawn), so the frame is fitted here, after the toggle.
+                Job::Quote(i) => toggle(&format!(
+                    "var f=document.querySelectorAll('.html iframe')[{i}], d=null; try {{ d=f.contentDocument.querySelector('details.{}'); }} catch (e) {{}}",
+                    nightpost_core::quotes::FOLD_CLASS
+                ), "if(f) refit(f);"),
+            }
+        }
+
+        /// Open or shut the `<details>` that `find` puts in `d`, run `then`,
+        /// and take a new picture once the page has settled.
+        fn toggle(find: &str, then: &str) {
+            let gen = OFF.with(|o| {
+                o.borrow().as_ref().map(|off| {
+                    let js = format!("(function(){{{find} if(d) d.open=!d.open; {then} return '';}})()");
+                    off.view.evaluate_javascript(&js, None, None, None::<&gio::Cancellable>, |_| {});
+                    off.gen
+                })
+            });
+            if let Some(gen) = gen {
+                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || snapshot(gen));
             }
         }
 
@@ -976,7 +1013,8 @@ mod offscreen {
         }
 
         /// Where the page's links and folds are (CSS pixels), and its height.
-        const MEASURE: &str = r#"(function () {
+        /// The quote fold's class is `quotes::FOLD_CLASS` (a test checks).
+        pub(in super::super) const MEASURE: &str = r#"(function () {
   var out = [];
   function add(el, ox, oy, extra) {
     var r = el.getBoundingClientRect();
@@ -984,10 +1022,12 @@ mod offscreen {
   }
   document.querySelectorAll('a[href]').forEach(function (a) { add(a, 0, 0, { href: a.href }); });
   document.querySelectorAll('details.card').forEach(function (d, i) { var s = d.querySelector('summary'); if (s) add(s, 0, 0, { fold: i }); });
-  document.querySelectorAll('.html iframe').forEach(function (f) {
+  document.querySelectorAll('.html iframe').forEach(function (f, i) {
     try {
       var fr = f.getBoundingClientRect();
       if (fr.height === 0) return;
+      // The quote's "•••" first, so a link inside it never takes the click.
+      f.contentDocument.querySelectorAll('details.nightpost-fold > summary').forEach(function (s) { add(s, fr.left, fr.top, { quote: i }); });
       // An email's own links never act on the app (html_clean strips them too).
       f.contentDocument.querySelectorAll('a[href]').forEach(function (a) { if (!/^nightpost:/i.test(a.href)) add(a, fr.left, fr.top, { href: a.href }); });
     } catch (e) {}
@@ -1010,9 +1050,10 @@ mod offscreen {
                     .flatten()
                     .filter_map(|t| {
                         let rect = egui::Rect::from_min_size(egui::pos2(t["x"].as_f64()? as f32, t["y"].as_f64()? as f32), egui::vec2(t["w"].as_f64()? as f32, t["h"].as_f64()? as f32));
-                        let hit = match (t["href"].as_str(), t["fold"].as_u64()) {
-                            (Some(h), _) => Hit::Link(h.to_string()),
-                            (None, Some(i)) => Hit::Fold(i as usize),
+                        let hit = match (t["href"].as_str(), t["fold"].as_u64(), t["quote"].as_u64()) {
+                            (Some(h), _, _) => Hit::Link(h.to_string()),
+                            (None, Some(i), _) => Hit::Fold(i as usize),
+                            (None, None, Some(i)) => Hit::Quote(i as usize),
                             _ => return None,
                         };
                         Some(Target { rect, hit })
@@ -1062,6 +1103,35 @@ mod offscreen {
         assert!(crate::web_host::init(&ctx), "GTK didn't start");
         let shared: Arc<Mutex<Shared>> = Arc::default();
         request(Job::Load { key: 7, width, scale, html }, shared.clone(), ctx);
+        if let Ok(mut drawn) = DRAWN.lock() {
+            *drawn = Some(shared.clone());
+        }
+        next_picture(&shared)
+    }
+
+    /// Tests: where the page [`draw`] drew last hands its pictures.
+    #[cfg(test)]
+    static DRAWN: Mutex<Option<Arc<Mutex<Shared>>>> = Mutex::new(None);
+
+    /// Tests: click the "•••" over the quote in email frame `frame` of the
+    /// page [`draw`] drew last, and wait for the new picture.
+    #[cfg(test)]
+    pub(super) fn click_quote(frame: usize) -> Rendered {
+        // Nothing drawn: the wait below fails the test.
+        let shared = DRAWN.lock().ok().and_then(|d| d.clone()).unwrap_or_default();
+        // The load takes a second picture after 1.5 s (late pictures and
+        // fonts): let it pass, so it isn't taken for the click's.
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+        if let Ok(mut s) = shared.lock() {
+            s.rendered = None;
+        }
+        request(Job::Quote(frame), shared.clone(), egui::Context::default());
+        next_picture(&shared)
+    }
+
+    /// Tests: wait for the GTK thread's next picture. Fails after 15 s.
+    #[cfg(test)]
+    fn next_picture(shared: &Arc<Mutex<Shared>>) -> Rendered {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
             if let Some(r) = shared.lock().ok().and_then(|mut s| s.rendered.take()) {
@@ -1077,6 +1147,12 @@ mod offscreen {
 mod tests {
     use super::*;
     use nightpost_core::{Attachment, Contact};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn measure_finds_the_quote_fold() {
+        assert!(offscreen::MEASURE.contains(&format!("details.{} > summary", nightpost_core::quotes::FOLD_CLASS)));
+    }
 
     /// Linux: the email is painted under windows such as Preferences, not
     /// over them (it used to be a layer of its own, drawn after every window).
@@ -1221,6 +1297,45 @@ mod tests {
         assert!(h.contains("Hi &lt;b&gt;you&lt;/b&gt;"));
         assert!(h.contains("<a href=\"https://timson.co\">https://timson.co</a>."));
         assert!(h.contains("<details class=quote><summary>•••</summary><div class=quoted>On Mon, Ann wrote:\n&gt; earlier\n&gt; stuff</div></details>"));
+    }
+
+    /// The earlier messages quoted under an HTML reply fold away behind
+    /// "•••", and the email's frame fits itself again when it's opened or
+    /// shut. A forward stays open.
+    #[test]
+    fn html_quotes_fold() {
+        let reply = r#"<div dir="ltr">See you at 7.</div><div class="gmail_quote"><div class="gmail_attr">On Fri, Alex wrote:</div><blockquote class="gmail_quote">Should I book?</blockquote></div>"#;
+        let forward = r#"<div>FYI</div><div class="gmail_quote">---------- Forwarded message ---------<br>From: Ann</div>"#;
+        let msgs = [msg(1, "FYI", Some(forward)), msg(2, "See you at 7.", Some(reply))];
+        let doc = document(&Page { messages: &msgs, expanded: &[true, true], remote_images: false, nonce: "n", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
+        let fold = format!("&lt;details class=&quot;{}&quot;&gt;", nightpost_core::quotes::FOLD_CLASS);
+        assert_eq!(doc.matches(&fold).count(), 1, "the reply's quote folds; the forward doesn't");
+        let at = |s: &str| doc.find(s).unwrap();
+        assert!(at("See you at 7.") < at(&fold) && at(&fold) < at("Should I book?"), "folded below what was written");
+        let watched = format!("querySelector('details.{}')", nightpost_core::quotes::FOLD_CLASS);
+        assert!(doc.contains(&watched), "the frame fits itself to an opened or shut quote");
+    }
+
+    /// Linux: the "•••" over a quote is a click target, and clicking it
+    /// opens the quote and the page grows; clicking again shuts it and it
+    /// shrinks back. Needs a desktop session and NIGHTPOST_GTK_TESTS=1.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quote_opens_and_shuts_off_screen() {
+        if std::env::var_os("NIGHTPOST_GTK_TESTS").is_none() {
+            return;
+        }
+        let quote = "<p>line</p>".repeat(30);
+        let reply = format!(r#"<div>See you at 7.</div><div class="gmail_quote"><div class="gmail_attr">On Fri, Alex wrote:</div><blockquote class="gmail_quote">{quote}</blockquote></div>"#);
+        let doc = document(&Page { messages: &[msg(1, "See you", Some(&reply))], expanded: &[true], remote_images: false, nonce: "n", avatar: &|_| None, pictures: &|_| None, dark_emails: true }, &colors());
+        let shut = offscreen::draw(doc, 500, 1.0);
+        assert!(shut.targets.iter().any(|t| matches!(t.hit, offscreen::Hit::Quote(0))), "the fold can be clicked");
+        // 600 is the hidden view's own height, the least a picture can be.
+        assert!(shut.image.size[1] <= 600, "folded, the email is short: {}", shut.image.size[1]);
+        let open = offscreen::click_quote(0);
+        assert!(open.image.size[1] > shut.image.size[1] + 300, "opened: {} after {}", open.image.size[1], shut.image.size[1]);
+        let again = offscreen::click_quote(0);
+        assert_eq!(again.image.size[1], shut.image.size[1], "shut again, the frame closes up");
     }
 
     #[test]

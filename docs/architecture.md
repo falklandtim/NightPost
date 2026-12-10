@@ -30,7 +30,7 @@ nightpost (binary)
         ├── snooze_sync.rs the state kept on each server (snoozes, pins, tabs)
         ├── smtp.rs, oauth.rs, credentials.rs, parse.rs, category.rs
         ├── mail_html.rs   reading and writing HTML: the email page's policy, quotes, drafts made safe to edit
-        ├── quotes.rs      the earlier messages quoted under a reply, found so the iPhone can fold them behind •••
+        ├── quotes.rs      the earlier messages quoted under a reply, found so the desktop (WebKit and Blitz) and the iPhone can fold them behind •••
         ├── inline_images.rs  pictures sent inside an email (`cid:`), as `data:` URLs for the reading pane
         ├── email_dark.rs  the rules for recolouring an email to match a dark theme (Blitz; the WebKit view's script mirrors them)
         ├── mcp.rs         the MCP server

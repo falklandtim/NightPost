@@ -1425,6 +1425,37 @@ fn blitz_shows_pictures_inside_an_email_once_fetched() {
     assert!(after >= before + 150.0, "the email grew from {before} to {after} to fit the picture");
 }
 
+/// Blitz chosen: the earlier messages quoted under an HTML reply are folded
+/// behind "•••"; a click shows them and the email grows, another hides them.
+#[test]
+fn blitz_folds_quoted_text_under_a_reply() {
+    let mut h = harness_with(theme::MOONLIT_LIGHT, |app| {
+        app.blitz = Some(super::blitz_body::Bodies::new());
+        app.load_images = false;
+    });
+    h.run_steps(3);
+    let idx = h.state().rows.iter().position(|r| r.t.subject.contains("Dinner on Saturday")).unwrap();
+    h.state_mut().select(idx);
+    h.run_steps(3);
+    let id = h.state().open.as_ref().and_then(|o| o.messages.iter().find(|m| m.body_html.as_deref().is_some_and(|b| b.contains("gmail_quote")))).map(|m| m.id).unwrap();
+    let height = |h: &Harness<'static, NightPostApp>| h.state().blitz.as_ref().and_then(|b| b.shown_at(id)).expect("Blitz drew the reply").height();
+    let shut = height(&h);
+    save(&mut h, "blitz-quote-folded");
+    let click = |h: &mut Harness<'static, NightPostApp>| {
+        let at = h.state().blitz.as_ref().and_then(|b| b.fold_spot(id)).expect("the reply has a fold");
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(3);
+    };
+    click(&mut h);
+    let open = height(&h);
+    save(&mut h, "blitz-quote-open");
+    assert!(open > shut + 100.0, "opened: {open} after {shut}");
+    click(&mut h);
+    assert!((height(&h) - shut).abs() < 1.0, "shut again: {} after {shut}", height(&h));
+}
+
 /// Linux, Blitz chosen: the newsletter is drawn by Blitz in the message card,
 /// and dragging across it selects text that Ctrl+C copies. In a dark theme
 /// it's recoloured to match, or on white with "Match emails" off.
