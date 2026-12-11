@@ -1,6 +1,6 @@
 # Search: from garbage to great
 
-A plan, written 2026-12-11. Phases 1 to 3 are built (2026-12-11, see their notes); the rest is not.
+A plan, written 2026-12-11. Phases 1 to 3 are built (2026-12-11, see their notes), and the first part of phase 4 (server search in the desktop app); the rest is not.
 
 ## Why search is bad today
 
@@ -174,6 +174,38 @@ This is the biggest single fix, because today most of Tim's mail can't be found.
   Must not slow the Inbox sync (see the sync-slowness notes).
 - `imap` 2.4.1's `uid_search` takes a raw string, so `X-GM-RAW` should pass through. Check that
   first, against the demo server path and then by Tim on a real account (house rule 4).
+
+**Server search built, 2026-12-11** (`engine/server_search.rs`, the `server-search` thread in
+`searcher.rs`, `app/search.rs`). Backfill is not started. How it differs from the plan above:
+
+- **Its own thread, not the worker**, for the reason phase 3 gave: a sync mustn't hold a search up.
+  It keeps one connection per account open between searches (a search is then an `EXAMINE` and
+  a `UID SEARCH`), reconnecting once if the kept one has died.
+- **Asked 900 ms after typing pauses**, not with every local search (100 ms): each ask is a
+  round trip to every server. A query with nothing the server can narrow by (`is:pinned` alone)
+  isn't sent.
+- **Where**: Gmail, `X-GM-RAW` in All Mail (Trash and Spam aren't in it, so `in:trash` finds
+  nothing more there). Others: the standard `UID SEARCH` in every folder but Trash and Spam.
+  Folders sync hasn't reached yet, and folders whose UIDVALIDITY changed, are skipped: sync owns
+  them. `EXAMINE`, so nothing on the server changes.
+- **How much**: the newest 50 matches per account that aren't here are fetched, through sync's own
+  path (copies of known mail filed from the local copy, the rest slim, and whole emails if slim
+  fails). They're filed under their real folder and UID, so later syncs treat them like any other
+  mail (flags kept in step, removed when gone). The rest are counted: "N more on the server. Add
+  words to narrow the search."
+- **The list**: local finds first, then "From the server · <month>" and the conversations the
+  server added, so nothing reshuffles under the pointer. The servers' answer is matched to the
+  search's words, not its number, so a reload by sync keeps it.
+- **Demo path**: each demo account has a few older emails on a pretend server
+  (`demo::search_server`), found by searching ("kickoff", "Wellington"). Its index is the local
+  search on an in-memory database, so the two agree.
+- `imap` 2.4.1 passes `X-GM-RAW` through as it is: sync already used it for Gmail's categories.
+- **To check on a real account (Tim)**: a search finds old Gmail mail and lists it; a search
+  with an accent (`café`) works on Gmail (sent as `CHARSET UTF-8` with a quoted UTF-8 string,
+  which is not strictly IMAP: a literal would be, but `imap` 2.4.1 can't send one in a search);
+  a non-Gmail account (iCloud) finds old mail too.
+- **Not yet**: the iPhone and the MCP `search` tool search only local mail. Both could call
+  `engine::ServerSearch` (MCP behind a `server: true` option, since it downloads).
 
 ### Phase 5: a search box that helps (app)
 

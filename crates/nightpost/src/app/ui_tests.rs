@@ -214,7 +214,7 @@ fn renders_every_builtin_theme_and_snoozes() {
 
 fn row_center(h: &Harness<'static, NightPostApp>, i: usize) -> egui::Pos2 {
     let s = h.state();
-    let layout = list_layout(&s.rows, s.selection != Selection::Snoozed, s.hidden_pinned, Utc::now());
+    let layout = list_layout(&s.rows, s.selection != Selection::Snoozed, &ListExtras { hidden_pinned: s.hidden_pinned, ..Default::default() }, Utc::now());
     let y = layout.iter().find(|(_, _, it)| *it == ListItem::Row(i)).map(|(y, _, _)| *y).unwrap();
     egui::pos2((s.sidebar_right + s.list_right) / 2.0, s.list_top + y + ROW_H / 2.0)
 }
@@ -1322,7 +1322,7 @@ fn pinned_section_hides_and_shows() {
     let (a, k) = (h.state().rows[2].t.account_id, h.state().rows[2].t.thread_key.clone());
     h.state_mut().toggle_pin(a, &k);
     h.run_steps(3);
-    let layout = list_layout(&h.state().rows, true, 0, Utc::now());
+    let layout = list_layout(&h.state().rows, true, &ListExtras::default(), Utc::now());
     assert_eq!(layout[0].2, ListItem::Header("Pinned".into()));
     assert_eq!(layout[1].2, ListItem::Row(0));
     assert!(h.state().rows[0].t.pinned);

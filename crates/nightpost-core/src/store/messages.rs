@@ -90,6 +90,21 @@ impl Store {
         Ok(v)
     }
 
+    /// The conversations that a folder's messages with these UIDs belong
+    /// to, each once. UIDs with no message here are skipped.
+    pub fn threads_of_uids(&self, folder_id: FolderId, uids: &[u32]) -> Result<Vec<(AccountId, String)>> {
+        let mut st = self.conn.prepare("SELECT account_id, thread_key FROM messages WHERE folder_id=?1 AND uid=?2")?;
+        let mut out: Vec<(AccountId, String)> = Vec::new();
+        for uid in uids {
+            if let Some(k) = st.query_row(params![folder_id, uid], |r| Ok((r.get(0)?, r.get(1)?))).optional()? {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The folders holding a copy of any of these messages of `folder_id`
     /// (matched by Message-ID), the folder itself included. On Gmail a
     /// change to a message in All Mail can change every label it's in, and

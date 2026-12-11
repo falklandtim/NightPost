@@ -42,6 +42,7 @@ mod list;
 mod momentum;
 mod reader;
 mod search;
+use search::{ServerFinds, FROM_THE_SERVER};
 mod sheets;
 mod sidebar;
 mod swipe;
@@ -340,6 +341,8 @@ pub struct NightPostApp {
     searcher: crate::searcher::Searcher,
     /// When to send the search being typed (see `search.rs`).
     search_due: Option<Instant>,
+    /// The mail servers' part of the search (see `search.rs`).
+    server: ServerFinds,
     rows: Vec<Row>,
     selected: Option<usize>,
     open: Option<OpenThread>,
@@ -525,15 +528,12 @@ impl NightPostApp {
         }
         install_image_loaders(ctx);
         let (themes, theme_id, colors) = starting_theme(ctx, saved_theme);
-        let worker = Worker::spawn(store.path().to_path_buf(), ctx.clone());
-        // Tests never touch the real keychain.
-        if !cfg!(test) {
-            worker.send(Cmd::CheckGoogle);
-        }
+        let worker = start_worker(ctx, &store);
         let faces = crate::avatars::Faces::new(ctx, worker.avatars.clone());
         let mut app = Self {
             searcher: crate::searcher::Searcher::spawn(store.path().to_path_buf(), ctx.clone()),
             search_due: None,
+            server: ServerFinds::default(),
             store,
             worker,
             faces,
@@ -876,6 +876,17 @@ fn heavy_text(ui: &mut egui::Ui, text: &str, size: f32, color: egui::Color32) {
 /// Whether the system asks for dark mode (light when it doesn't say).
 fn system_dark(ctx: &egui::Context) -> bool {
     ctx.system_theme() == Some(egui::Theme::Dark)
+}
+
+/// Start the background worker for `store`, and have it check Google
+/// sign-in (in the background: a keychain read can wait on a prompt).
+fn start_worker(ctx: &egui::Context, store: &Store) -> Worker {
+    let worker = Worker::spawn(store.path().to_path_buf(), ctx.clone());
+    // Tests never touch the real keychain.
+    if !cfg!(test) {
+        worker.send(Cmd::CheckGoogle);
+    }
+    worker
 }
 
 /// The palette for theme `id`; "Moonlit" picks its light or dark variant.

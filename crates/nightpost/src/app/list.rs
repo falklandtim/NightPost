@@ -175,7 +175,8 @@ impl NightPostApp {
                 let frame = RowFrame { all_tabs, ..frame };
                 let mut toggle_pinned = false;
                 let grouped = self.selection != Selection::Snoozed;
-                let layout = list_layout(&self.rows, grouped, self.hidden_pinned, Utc::now());
+                let extras = ListExtras { hidden_pinned: self.hidden_pinned, server_from: self.server.from, footer: self.server_note() };
+                let layout = list_layout(&self.rows, grouped, &extras, Utc::now());
                 let total = layout.last().map(|(y, h, _)| y + h).unwrap_or(0.0) + 12.0;
                 self.list_top = ui.cursor().top();
                 egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: !tracking, ..egui::scroll_area::ScrollSource::ALL }).show_viewport(ui, |ui, viewport| {
@@ -294,6 +295,8 @@ impl NightPostApp {
         ui.vertical_centered(|ui| {
             let (icon, text) = match (&self.selection, self.search.is_empty()) {
                 (_, false) if self.search_pending() => ("🔍", "Searching…"),
+                (_, false) if self.searcher.server_waiting() || self.server.due.is_some() => ("🔍", "Searching older mail on the server…"),
+                (_, false) if self.server.failed => ("🔍", "No conversations here match, and the server couldn't be searched."),
                 (_, false) => ("🔍", "No conversations match your search."),
                 _ if self.filter == ListFilter::Pinned => ("📌", "Nothing pinned. Press p on a conversation to keep it at the top."),
                 _ if self.filter != ListFilter::All => ("🔍", "No conversations match this filter."),
@@ -585,9 +588,22 @@ pub(super) fn date_group(when: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
-/// Lay out the list: a Pinned section, then conversations grouped by day.
-/// Each entry comes with its top y (from the top of the list) and height.
-pub(super) fn list_layout(rows: &[Row], grouped: bool, hidden_pinned: usize, now: DateTime<Utc>) -> Vec<(f32, f32, ListItem)> {
+/// What the list shows besides its rows.
+#[derive(Default)]
+pub(super) struct ListExtras {
+    /// Pinned conversations hidden by "Hide" (the Pinned heading says so).
+    pub(super) hidden_pinned: usize,
+    /// A search's rows from here on came from the mail servers.
+    pub(super) server_from: Option<usize>,
+    /// A line under the last row, about the servers' part of a search.
+    pub(super) footer: Option<String>,
+}
+
+/// Lay out the list: a Pinned section, then conversations grouped by day,
+/// then a search's finds from the servers, grouped by day under their own
+/// heading. Each entry comes with its top y (from the top of the list) and
+/// height.
+pub(super) fn list_layout(rows: &[Row], grouped: bool, extras: &ListExtras, now: DateTime<Utc>) -> Vec<(f32, f32, ListItem)> {
     let mut out = Vec::with_capacity(rows.len() + 8);
     let mut y = LIST_TOP;
     let mut push = |out: &mut Vec<(f32, f32, ListItem)>, item: ListItem| {
@@ -601,20 +617,29 @@ pub(super) fn list_layout(rows: &[Row], grouped: bool, hidden_pinned: usize, now
         }
         return out;
     }
-    if hidden_pinned > 0 || rows.iter().any(|r| r.t.pinned) {
+    if extras.hidden_pinned > 0 || rows.iter().any(|r| r.t.pinned) {
         push(&mut out, ListItem::Header("Pinned".into()));
     }
     for (i, _) in rows.iter().enumerate().filter(|(_, r)| r.t.pinned) {
         push(&mut out, ListItem::Row(i));
     }
     let mut last: Option<String> = None;
+    let mut server_shown = false;
     for (i, r) in rows.iter().enumerate().filter(|(_, r)| !r.t.pinned) {
         let g = date_group(r.t.list_date(), now);
-        if last.as_ref() != Some(&g) {
+        if !server_shown && extras.server_from.is_some_and(|from| i >= from) {
+            // One heading for both: the section, and its first day.
+            push(&mut out, ListItem::Header(format!("{FROM_THE_SERVER} · {g}")));
+            server_shown = true;
+            last = Some(g);
+        } else if last.as_ref() != Some(&g) {
             push(&mut out, ListItem::Header(g.clone()));
             last = Some(g);
         }
         push(&mut out, ListItem::Row(i));
+    }
+    if let Some(note) = &extras.footer {
+        push(&mut out, ListItem::Header(note.clone()));
     }
     out
 }

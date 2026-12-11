@@ -272,10 +272,16 @@ fn seed_account(store: &Store, account: &Account, seeds: Vec<Seed>, roles: &[(&s
     for (path, role) in roles {
         folder_ids.insert(*role, store.upsert_folder(account.id, path, *role)?);
     }
+    seed_messages(store, account, &folder_ids, seeds, 1)
+}
+
+/// Save `seeds` as `account`'s messages, with UIDs counting up from
+/// `first_uid`. Every seed's folder must be in `folder_ids`.
+fn seed_messages(store: &Store, account: &Account, folder_ids: &std::collections::HashMap<FolderRole, FolderId>, seeds: Vec<Seed>, first_uid: u32) -> Result<()> {
     // Map our ids to full reference chains as we go.
     let mut chains: std::collections::HashMap<&str, Vec<String>> = Default::default();
     for (i, s) in seeds.into_iter().enumerate() {
-        let folder_id = folder_ids[&s.folder];
+        let Some(&folder_id) = folder_ids.get(&s.folder) else { continue };
         let references = match s.reply_to {
             Some(parent) => {
                 let mut c = chains.get(parent).cloned().unwrap_or_default();
@@ -289,7 +295,7 @@ fn seed_account(store: &Store, account: &Account, seeds: Vec<Seed>, roles: &[(&s
             id: 0,
             account_id: account.id,
             folder_id,
-            uid: i as u32 + 1,
+            uid: first_uid + i as u32,
             message_id: s.id.to_string(),
             thread_key: String::new(),
             in_reply_to: s.reply_to.unwrap_or_default().to_string(),
@@ -323,6 +329,106 @@ fn seed_account(store: &Store, account: &Account, seeds: Vec<Seed>, roles: &[(&s
         store.insert_message(&m)?;
     }
     Ok(())
+}
+
+/// The pretend server's UIDs for [`archive`] mail start here, clear of
+/// the seeded mail's.
+const ARCHIVE_UID: u32 = 1_000;
+
+/// A demo account's older mail, which "a first sync didn't download": it
+/// lives only on the pretend server until a search finds it there
+/// ([`search_server`]). All in the account's Archive folder.
+fn archive(account: &Account) -> Vec<Seed> {
+    const DAY: i64 = 24;
+    let seed = |from, to, subject, body, days: i64, id, attachment| Seed {
+        folder: FolderRole::Archive,
+        from,
+        to,
+        subject,
+        body,
+        hours_ago: days * DAY,
+        id,
+        reply_to: None,
+        unread: false,
+        starred: false,
+        attachment,
+    };
+    match account.email.as_str() {
+        e if e == ME_WORK.1 => vec![
+            seed(
+                ("Priya Natarajan", "priya@northwind.demo"),
+                ME_WORK,
+                "Northwind kickoff notes",
+                "Hi Alex,\n\nNotes from Monday's kickoff are attached. The budget is agreed, and the first milestone is the offline sync prototype.\n\nPriya",
+                700,
+                "kickoff-1@northwind.demo",
+                Some("kickoff-notes.pdf"),
+            ),
+            seed(
+                ("Northwind Accounts", "accounts@northwind.demo"),
+                ME_WORK,
+                "Invoice NW-2291 paid",
+                "Thanks, Alex. Invoice NW-2291 for the September consulting work has been paid in full.",
+                420,
+                "invoice-2291@northwind.demo",
+                None,
+            ),
+        ],
+        e if e == ME_PERSONAL.1 => vec![
+            seed(
+                ("Kea Air", "bookings@kea-air.demo"),
+                ME_PERSONAL,
+                "Your trip to Wellington is confirmed",
+                "Kia ora Alex,\n\nYour flight to Wellington on 14 March is confirmed. Booking reference KX7Q2P.\n\nKea Air",
+                500,
+                "trip-wlg@kea-air.demo",
+                None,
+            ),
+            seed(
+                ("Maya Chen", "maya@chen.family"),
+                ME_PERSONAL,
+                "Photos from the lake house",
+                "Here are the photos from the lake house weekend. The one of Sam and the kayak is my favourite!\n\nMaya",
+                1_100,
+                "lake-house@chen.family",
+                None,
+            ),
+        ],
+        _ => vec![],
+    }
+}
+
+/// A demo account's server search: finds the account's older mail
+/// that matches `query` and isn't here yet, and saves it in the Archive
+/// folder, as a real server search does with All Mail. The pretend
+/// server's index is the local search itself, on a database of its own in
+/// memory, so the two agree.
+pub fn search_server(store: &Store, account: &Account, query: &str) -> Result<crate::engine::ServerFound> {
+    use std::collections::HashMap;
+    let mut found = crate::engine::ServerFound::default();
+    let Some(folder) = store.folder_by_role(account.id, FolderRole::Archive)? else { return Ok(found) };
+    let server = Store::open(std::path::Path::new(":memory:"))?;
+    let mut there = account.clone();
+    there.id = server.add_account(account)?;
+    let server_folder = server.upsert_folder(there.id, &folder.path, FolderRole::Archive)?;
+    seed_messages(&server, &there, &HashMap::from([(FolderRole::Archive, server_folder)]), archive(account), ARCHIVE_UID)?;
+    let mut matched = Vec::new();
+    for t in server.threads(&MailboxView::Everything, query, 100)? {
+        matched.extend(server.thread_messages(there.id, &t.thread_key)?.into_iter().map(|m| m.uid));
+    }
+    let known: std::collections::HashSet<u32> = store.known_uids(folder.id)?.into_iter().collect();
+    let ids = HashMap::from([(FolderRole::Archive, folder.id)]);
+    let mut added = Vec::new();
+    for (i, seed) in archive(account).into_iter().enumerate() {
+        let uid = ARCHIVE_UID + i as u32;
+        if matched.contains(&uid) && !known.contains(&uid) {
+            seed_messages(store, account, &ids, vec![seed], uid)?;
+            added.push(uid);
+        }
+    }
+    (found.missing, found.fetched) = (added.len(), added.len());
+    found.threads = store.threads_of_uids(folder.id, &added)?;
+    Ok(found)
 }
 
 /// Add the demo accounts (idempotent).

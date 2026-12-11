@@ -52,7 +52,9 @@ Click the search box at the top right, or press ⌘ F or `/`. Type words to find
 
 Words match from their start, so you can stop part way: `inv` finds "invoice", but `art` doesn't find "start". Capitals and accents don't matter: `cafe` finds "Café". Trash and Spam are left out unless you ask for them.
 
-The first time you open this version, NightPost adds your mail to its search index in the background; that takes a few seconds, and until then a search may miss some older mail. Only the mail on this computer is searched (for most folders, the newest 300 emails and whatever arrived since).
+The first time you open this version, NightPost adds your mail to its search index in the background; that takes a few seconds, and until then a search may miss some older mail.
+
+NightPost keeps only your newer mail on this computer (for most folders, the newest 300 emails and whatever arrived since). So about a second after you stop typing, it also asks your mail servers, and "Searching older mail on the server…" shows under the results. Gmail searches all your mail with its own search; other servers search each folder except Trash and Spam. Matches that weren't on this computer are downloaded (up to 50 of the newest for each account, without their attachments, which come when you open them) and listed under **From the server**, below the rest. They stay on this computer, so searching for them again is instant. If more matched, the line under the results says how many: add words to narrow the search. With no connection, the line says the server couldn't be searched, and you still see what's on this computer. On the iPhone, only the mail on the phone is searched for now.
 
 Search uses Gmail's syntax, so if you know Gmail's you know NightPost's. Words you type must all be found. You can also:
 

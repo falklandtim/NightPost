@@ -15,7 +15,7 @@ nightpost (binary)
 ├── main.rs            start-up: the window, or `nightpost mcp`, or `nightpost themes`
 ├── app/               the window (state in mod.rs; one file per part, see below)
 ├── worker.rs          background threads: sync, push, actions, sender pictures
-├── searcher.rs        the search thread: the list's searches, newest only
+├── searcher.rs        the search threads: the list's searches, newest only, and the servers' searches
 ├── inbox_lane.rs      syncs an Inbox the moment push says it changed, apart from the full sync
 ├── composer.rs        compose / reply / forward windows
 ├── web_host.rs        native windows holding a web page (the formatted composer)
@@ -30,6 +30,7 @@ nightpost (binary)
         │                  MCP and the iPhone, and the tree as Gmail X-GM-RAW or IMAP SEARCH
         ├── engine.rs      IMAP sync, folders, drafts, sending and attachments
         ├── engine/actions.rs  read, star, move, undo and labels, each retried once if the server refuses with a passing fault
+        ├── engine/server_search.rs  a search sent to the server, for mail that isn't here; what it finds is downloaded
         ├── engine/gmail_labels.rs  which Gmail labels a sync asks about: those holding a message that changed, and all every half hour
         ├── sync_plan.rs   which folders sync first, and what each needs: nothing, changed flags only, or a full check (STATUS, CONDSTORE)
         ├── slim_fetch.rs  big emails downloaded without their attachments (BODYSTRUCTURE)
@@ -70,6 +71,7 @@ The UI thread draws each frame and never waits on the network.
 | `inbox` | Syncs just the Inbox of each account push says changed, at once, apart from `sync`, so new mail never waits behind a full sync (Gmail's can take minutes). Pushes that queue up meanwhile become one sync per account; accounts run side by side, each with its own connection and database handle. It may sync an Inbox at the same moment as `sync` does; the store keeps one row per folder and UID, so that's safe. | `inbox_lane::spawn` |
 | `actions` | Takes each `Cmd` from the UI and runs it on its own short-lived thread. Commands on the same conversation take turns in the order sent (`Turns`), so an undo never overtakes its action. At most three run against one account's server at once (`Lanes`), so a burst doesn't hit Gmail's connection limit. | `worker::Worker::spawn` |
 | `search` | Runs the list's searches, with its own database handle, so typing never waits on the database. Not the sync thread, which can be busy with a server for seconds. The UI sends a search 100 ms after typing pauses (`app/search.rs`); searches that queue up are skipped for the newest, and the UI shows an answer only if it's for the newest search it sent. Unsearched lists are still read on the UI thread: they're quick. | `searcher::Searcher::spawn` |
+| `server-search` | Asks each account's server about a search, once typing has paused for 900 ms (`app/search.rs`), and downloads the newest matches that aren't here (at most 50 an account, slim). Keeps one connection per account open between searches, apart from sync's. Answers are matched to the search's words, not its number, so a local search run again by a sync doesn't lose them. The UI then searches locally again, and lists the conversations it added under "From the server". Demo accounts search a pretend server (`demo::search_server`). | `searcher::Searcher::spawn` |
 | `search-index` | Once, at launch: adds mail saved before the search index existed to it, 500 messages per transaction, then ends. Later launches find nothing to do. The MCP server and the iPhone app start it too. | `store::index_in_background` |
 | `avatars-N` | A few sender-picture lookups at a time (Contacts photo, BIMI logo, site icon). | `worker::Worker::spawn` |
 | GTK (Linux only) | GTK 4's main loop (a `glib::MainLoop`), for WebKitGTK 6.0: the composer windows and the off-screen HTML view. Other threads post work to it. | `web_host` |
