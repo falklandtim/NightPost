@@ -47,10 +47,28 @@ struct InboxView: View {
             Section {
                 ForEach(unpinned, id: \.self) { t in row(t) }
             }
+            if !fromServer.isEmpty {
+                Section {
+                    ForEach(fromServer, id: \.self) { t in row(t) }
+                } header: {
+                    Text("From the server")
+                }
+            }
+            if let line = model.serverLine {
+                HStack(spacing: 8) {
+                    if model.serverAsking { ProgressView() }
+                    Text(line)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("serverLine")
+            }
         }
         .listStyle(.plain)
         .overlay {
-            if model.rows.isEmpty && model.started {
+            // Not "No Results" while the servers may still find some.
+            if model.rows.isEmpty && model.started && !model.serverAsking {
                 EmptyListView(mailbox: model.mailbox, inFolder: model.folder != nil, inTab: model.tabsShown && model.tab != nil, searching: !model.search.isEmpty)
             }
         }
@@ -61,13 +79,18 @@ struct InboxView: View {
         .searchable(text: $model.search, prompt: model.folder == nil ? "Search all mail" : "Search \(model.title)")
         .onSubmit(of: .search) { Task { await model.reload() } }
         .onChange(of: model.search) { _, new in
+            model.searchEdited()
             if new.isEmpty { Task { await model.reload() } }
         }
         // Search as you type, once typing pauses: a newer letter cancels
-        // this task (and its wait) and starts another.
+        // this task (and its waits) and starts another. The servers are
+        // asked after a longer pause: each ask is a round trip to every
+        // account's server, so not for every half-typed word.
         .task(id: model.search) {
             guard !model.search.isEmpty, (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
             await model.reload()
+            guard (try? await Task.sleep(for: .milliseconds(750))) != nil else { return }
+            await model.searchServer()
         }
         .refreshable { await model.sync() }
         .toolbar {
@@ -137,12 +160,23 @@ struct InboxView: View {
 
     /// Pinned conversations get a section of their own, which can be
     /// hidden, as on the desktop; not in Snoozed, which sorts by wake time.
+    /// A search lists best matches first, so pinned ones don't go on top.
     private var pinned: [ThreadRow] {
-        model.mailbox == .snoozed && model.folder == nil ? [] : model.rows.filter(\.pinned)
+        (model.mailbox == .snoozed && model.folder == nil) || !model.search.isEmpty ? [] : model.rows.filter(\.pinned)
     }
 
     private var unpinned: [ThreadRow] {
-        pinned.isEmpty ? model.rows : model.rows.filter { !$0.pinned }
+        let here = model.serverFound.isEmpty ? model.rows : model.rows.filter { !isFromServer($0) }
+        return pinned.isEmpty ? here : here.filter { !$0.pinned }
+    }
+
+    /// What the mail servers found for the search, after the rest.
+    private var fromServer: [ThreadRow] {
+        model.serverFound.isEmpty ? [] : model.rows.filter(isFromServer)
+    }
+
+    private func isFromServer(_ t: ThreadRow) -> Bool {
+        model.serverFound.contains(ThreadRef(accountId: t.accountId, threadKey: t.threadKey))
     }
 
     private func row(_ t: ThreadRow) -> some View {

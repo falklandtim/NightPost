@@ -22,6 +22,22 @@ final class MailModel {
     /// across every account.
     var folder: FolderInfo?
     var search = ""
+    /// The conversations the mail servers found for this search, listed
+    /// after the ones that were on the phone already, so the list doesn't
+    /// reshuffle under your thumb when they arrive.
+    private(set) var serverFound: Set<ThreadRef> = []
+    /// The servers are being asked about this search (or will be, once
+    /// typing pauses).
+    private(set) var serverAsking = false
+    /// How the servers' answer went, when there's something to say.
+    private var serverNote: String?
+
+    /// The servers' part of the search, for the line under the results
+    /// (the desktop's words); `nil` when there's nothing to say.
+    var serverLine: String? {
+        guard !search.isEmpty, folder == nil else { return nil }
+        return serverAsking ? "Searching older mail on the server…" : serverNote
+    }
     /// The Inbox tab showing (a category number); `nil` is All.
     var tab: UInt8?
     /// The tabs above the Inbox, with unread counts; empty when the list
@@ -121,7 +137,11 @@ final class MailModel {
                 // The tab was removed (perhaps on another device): show All.
                 let used = tabs.contains(where: { $0.category == wanted }) ? wanted : nil
                 let query = used.map { "\(search) category:\($0)" } ?? search
-                let rows = if let folder {
+                // A search with no folder open looks through all mail, as
+                // on the desktop (the box says "Search all mail").
+                let rows = if !search.isEmpty && folder == nil {
+                    try mail.search(query: search, limit: 300)
+                } else if let folder {
                     try mail.folderThreads(folderId: folder.id, query: query, limit: 300)
                 } else {
                     try mail.threads(mailbox: box, query: query, limit: 300)
@@ -131,7 +151,10 @@ final class MailModel {
             accounts = a
             // Another list may have been picked meanwhile; keep the newest.
             if box == mailbox && folder == self.folder && search == self.search && shown == tabsShown && wanted == (shown ? tab : nil) {
-                rows = r.filter { leaving[key($0.accountId, $0.threadKey)] == nil }
+                let kept = r.filter { leaving[key($0.accountId, $0.threadKey)] == nil }
+                // What was here first, best first; then the servers' finds.
+                let (fromServer, here) = kept.partitioned { serverFound.contains(ThreadRef(accountId: $0.accountId, threadKey: $0.threadKey)) }
+                rows = here + fromServer
                 tabs = t
                 #if DEBUG
                 // UI tests: an account's first sync, when the tabs arrive
@@ -152,6 +175,43 @@ final class MailModel {
                 return
             }
             show(error)
+        }
+    }
+
+    /// The search words changed: what the servers found for the last
+    /// ones doesn't apply.
+    func searchEdited() {
+        serverFound = []
+        serverNote = nil
+        serverAsking = !search.isEmpty && folder == nil
+    }
+
+    /// Ask the mail servers about the search, for mail that isn't on the
+    /// phone (only the newest is, at first), and list what comes down.
+    /// Slow: the view calls this once typing has paused for a while.
+    func searchServer() async {
+        guard let mail, folder == nil, !search.isEmpty else {
+            serverAsking = false
+            return
+        }
+        let asked = search
+        let result = await Task.detached(priority: .userInitiated) { Result { try mail.searchServer(query: asked) } }.value
+        // Typed on meanwhile: that search has its own ask.
+        guard asked == search, folder == nil else { return }
+        serverAsking = false
+        switch result {
+        case let .success(finds):
+            serverFound = Set(finds.threads)
+            serverNote = if let why = finds.failed.first {
+                "Couldn't search older mail on the server (\(why))."
+            } else if finds.more > 0 {
+                "\(finds.more) more on the server. Add words to narrow the search."
+            } else {
+                nil
+            }
+            if !finds.threads.isEmpty { await reload() }
+        case .failure:
+            serverNote = "Couldn't search older mail on the server."
         }
     }
 
@@ -602,6 +662,17 @@ func escapeHTML(_ s: String) -> String {
 }
 
 /// Run blocking core work off the main thread.
+extension Array {
+    /// Those that match, then the rest, each in their order.
+    func partitioned(_ matches: (Element) -> Bool) -> (matching: [Element], rest: [Element]) {
+        var yes: [Element] = [], no: [Element] = []
+        for e in self {
+            if matches(e) { yes.append(e) } else { no.append(e) }
+        }
+        return (yes, no)
+    }
+}
+
 func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
     try await Task.detached(priority: .userInitiated) { try work() }.value
 }

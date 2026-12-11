@@ -30,11 +30,13 @@ mod folders;
 mod google;
 mod organise;
 mod reader;
+mod search;
 pub use compose::{ComposeKind, ContactSuggestion, Draft};
 pub use folders::{FolderInfo, FolderKind};
 pub use google::GoogleSignIn;
 pub use organise::{Filing, InboxTab, MoveUndo};
 pub use reader::{InlineImage, MessagePage};
+pub use search::{ServerFinds, ThreadRef};
 
 /// What went wrong, in words to show the user.
 #[derive(Debug, uniffi::Error)]
@@ -227,6 +229,9 @@ pub struct Mail {
     /// Where the running sync is; `None` between syncs. Its own lock, so
     /// the app can ask while the sync holds everything else.
     progress: Mutex<Option<SyncStatus>>,
+    /// Searches the mail servers, keeping a connection to each between
+    /// searches (see `search.rs`).
+    server_search: Mutex<engine::ServerSearch>,
 }
 
 impl Mail {
@@ -273,7 +278,7 @@ impl Mail {
         let store = Store::open_default()?;
         // Mail saved before the search index existed, indexed once.
         nightpost_core::store::index_in_background(store.path().to_path_buf());
-        Ok(Arc::new(Self { store: Mutex::new(store), progress: Mutex::new(None) }))
+        Ok(Arc::new(Self { store: Mutex::new(store), progress: Mutex::new(None), server_search: search::new_server_search() }))
     }
 
     /// A database at `path` holding only the demo accounts: for SwiftUI
@@ -282,7 +287,7 @@ impl Mail {
     pub fn open_demo(path: String) -> Result<Arc<Self>> {
         let store = Store::open(std::path::Path::new(&path))?;
         demo::seed(&store)?;
-        Ok(Arc::new(Self { store: Mutex::new(store), progress: Mutex::new(None) }))
+        Ok(Arc::new(Self { store: Mutex::new(store), progress: Mutex::new(None), server_search: search::new_server_search() }))
     }
 
     /// Every account, in the order they were added.

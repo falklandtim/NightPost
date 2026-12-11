@@ -1,6 +1,6 @@
 # Search: from garbage to great
 
-A plan, written 2026-12-11. Phases 1 to 3 are built (2026-12-11, see their notes), and the first part of phase 4 (server search in the desktop app); the rest is not.
+A plan, written 2026-12-11. Phases 1 to 3 are built (2026-12-11, see their notes), and the first part of phase 4 (server search, on the desktop and the iPhone); the rest is not.
 
 ## Why search is bad today
 
@@ -204,8 +204,16 @@ This is the biggest single fix, because today most of Tim's mail can't be found.
   with an accent (`café`) works on Gmail (sent as `CHARSET UTF-8` with a quoted UTF-8 string,
   which is not strictly IMAP: a literal would be, but `imap` 2.4.1 can't send one in a search);
   a non-Gmail account (iCloud) finds old mail too.
-- **Not yet**: the iPhone and the MCP `search` tool search only local mail. Both could call
-  `engine::ServerSearch` (MCP behind a `server: true` option, since it downloads).
+- **iPhone, 2026-12-11** (`nightpost-ffi/src/search.rs`, `MailModel.searchServer`). Its search
+  was worse than it looked: with no folder open it searched only the list on screen (the Inbox,
+  usually), though the box said "Search all mail", and in Snoozed it ignored the words. Now
+  `Mail::search` searches all mail, as the desktop does; a folder's search stays in the folder.
+  `Mail::search_server` uses the desktop's `ServerSearch` (connections kept between searches),
+  asked 900 ms after typing pauses; finds are listed under "From the server", with the desktop's
+  line under them. Results aren't split into pinned and the rest: best first. Seen in the
+  simulator with the demo accounts; not yet on a phone with a real account.
+- **Not yet**: the MCP `search` tool searches only local mail. It could call
+  `engine::ServerSearch` behind a `server: true` option, since it downloads.
 
 ### Phase 5: a search box that helps (app)
 

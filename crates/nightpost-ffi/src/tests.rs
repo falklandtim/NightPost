@@ -516,3 +516,22 @@ fn the_iphone_app_has_the_same_version_as_the_desktop() {
         assert_eq!(v, env!("CARGO_PKG_VERSION"), "set MARKETING_VERSION in ios/NightPost.xcodeproj to the version in Cargo.toml");
     }
 }
+
+/// A search looks through every folder, not just the list on screen:
+/// the server's find is filed in Archive, and the Inbox search misses it.
+#[test]
+fn search_asks_the_server_and_covers_all_mail() {
+    let (mail, _) = demo();
+    assert!(mail.search("kickoff".into(), 50).unwrap().is_empty(), "only on the pretend server so far");
+    let finds = mail.search_server("kickoff".into()).unwrap();
+    assert!(finds.failed.is_empty(), "{:?}", finds.failed);
+    assert_eq!(finds.more, 0);
+    let found = finds.threads.first().expect("the server found the kickoff notes").clone();
+    let rows = mail.search("kickoff".into(), 50).unwrap();
+    assert!(rows.iter().any(|r| r.account_id == found.account_id && r.thread_key == found.thread_key), "downloaded, so searchable");
+    assert!(rows.iter().all(|r| !r.snippet_parts.is_empty()), "matched words marked");
+    assert!(mail.threads(Mailbox::Inbox, "kickoff".into(), 50).unwrap().is_empty(), "it's in Archive, not the Inbox");
+    // Asked again, nothing new comes down.
+    assert!(mail.search_server("kickoff".into()).unwrap().threads.is_empty());
+    assert!(mail.search(" ".into(), 50).unwrap().is_empty());
+}
