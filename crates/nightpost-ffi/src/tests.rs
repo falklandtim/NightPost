@@ -502,3 +502,17 @@ fn moves_can_be_undone() {
     mail.undo_move(undo).unwrap();
     assert!(in_inbox(&mail), "a move to a folder comes back");
 }
+
+/// The iPhone app's version (Settings shows it) is the same as the
+/// desktop's. Xcode keeps its own (`MARKETING_VERSION`), which was left at
+/// 0.1 through three releases; this catches a bump that misses it.
+#[test]
+fn the_iphone_app_has_the_same_version_as_the_desktop() {
+    let project = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ios/NightPost.xcodeproj/project.pbxproj");
+    let text = std::fs::read_to_string(project).unwrap();
+    let versions: Vec<&str> = text.lines().filter_map(|l| l.trim().strip_prefix("MARKETING_VERSION = ")).map(|v| v.trim_end_matches(';')).collect();
+    assert!(!versions.is_empty(), "no MARKETING_VERSION in {project}");
+    for v in versions {
+        assert_eq!(v, env!("CARGO_PKG_VERSION"), "set MARKETING_VERSION in ios/NightPost.xcodeproj to the version in Cargo.toml");
+    }
+}
