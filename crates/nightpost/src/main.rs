@@ -3,6 +3,7 @@
 mod app;
 mod attachments;
 mod avatars;
+mod backfill;
 mod composer;
 mod contacts;
 mod html_view;

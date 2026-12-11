@@ -373,6 +373,16 @@ fn archive(account: &Account) -> Vec<Seed> {
                 "invoice-2291@northwind.demo",
                 None,
             ),
+            // Within the last year, for the backfill to bring down.
+            seed(
+                ("Priya Natarajan", "priya@northwind.demo"),
+                ME_WORK,
+                "Northwind contract renewal",
+                "Hi Alex,\n\nThe renewal is signed for another year, on the same terms. Thanks for all the work on the sync engine.\n\nPriya",
+                200,
+                "renewal@northwind.demo",
+                None,
+            ),
         ],
         e if e == ME_PERSONAL.1 => vec![
             seed(
@@ -427,6 +437,34 @@ pub fn search_server(store: &Store, account: &Account, query: &str) -> Result<cr
         }
     }
     (found.missing, found.fetched) = (added.len(), added.len());
+    found.threads = store.threads_of_uids(folder.id, &added)?;
+    Ok(found)
+}
+
+/// A demo account's backfill step: up to `budget` of its older mail from
+/// `since` on that isn't here yet, newest first, saved in the Archive
+/// folder, as a real backfill does with All Mail. Offline.
+pub fn backfill(store: &Store, account: &Account, since: chrono::DateTime<Utc>, budget: usize) -> Result<crate::engine::ServerFound> {
+    use std::collections::{HashMap, HashSet};
+    let mut found = crate::engine::ServerFound::default();
+    let Some(folder) = store.folder_by_role(account.id, FolderRole::Archive)? else { return Ok(found) };
+    let known: HashSet<u32> = store.known_uids(folder.id)?.into_iter().collect();
+    let now = Utc::now();
+    let mut missing: Vec<(u32, Seed)> = archive(account)
+        .into_iter()
+        .enumerate()
+        .map(|(i, seed)| (ARCHIVE_UID + i as u32, seed))
+        .filter(|(uid, seed)| now - chrono::Duration::hours(seed.hours_ago) >= since && !known.contains(uid))
+        .collect();
+    missing.sort_by_key(|(_, seed)| seed.hours_ago);
+    found.missing = missing.len();
+    let ids = HashMap::from([(FolderRole::Archive, folder.id)]);
+    let mut added = Vec::new();
+    for (uid, seed) in missing.into_iter().take(budget) {
+        seed_messages(store, account, &ids, vec![seed], uid)?;
+        added.push(uid);
+    }
+    found.fetched = added.len();
     found.threads = store.threads_of_uids(folder.id, &added)?;
     Ok(found)
 }

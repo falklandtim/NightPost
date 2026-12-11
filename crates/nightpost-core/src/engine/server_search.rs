@@ -57,6 +57,10 @@ impl ServerFound {
 #[derive(Default)]
 pub struct ServerSearch {
     sessions: HashMap<AccountId, Session>,
+    /// How much each account's backfill had left to download after its
+    /// last step, to stop a pass that has stopped getting anywhere
+    /// (`backfill.rs`).
+    pub(super) backfill_missing: HashMap<AccountId, usize>,
 }
 
 impl ServerSearch {
@@ -75,6 +79,12 @@ impl ServerSearch {
         if criteria.criteria == "ALL" {
             return Ok(ServerFound::default());
         }
+        self.run(store, account, &criteria, SERVER_HITS)
+    }
+
+    /// Run `criteria` on `account`'s server and download up to `budget`
+    /// of the newest matches that aren't here, on the kept connection.
+    pub(super) fn run(&mut self, store: &Store, account: &Account, criteria: &ImapSearch, budget: usize) -> Result<ServerFound> {
         let folders = server_folders(store, account)?;
         if folders.is_empty() {
             return Ok(ServerFound::default());
@@ -84,13 +94,13 @@ impl ServerSearch {
             None => connect(account)?,
         };
         // A kept connection may have timed out since the last search.
-        let (found, alive) = retry_on_new_connection(&mut session, |s| search_folders(store, s, account, &folders, &criteria, true), |s| s.noop().is_ok(), || connect(account));
+        let (found, alive) = retry_on_new_connection(&mut session, |s| search_folders(store, s, account, &folders, criteria, budget, true), |s| s.noop().is_ok(), || connect(account));
         match found {
             Err(e) if e.downcast_ref::<SlimFailed>().is_some() => {
                 // The connection can't be trusted after a failed slim
                 // download (see SlimFailed): a new one, whole emails.
                 let mut fresh = connect(account)?;
-                let found = search_folders(store, &mut fresh, account, &folders, &criteria, false);
+                let found = search_folders(store, &mut fresh, account, &folders, criteria, budget, false);
                 self.sessions.insert(account.id, fresh);
                 found
             }
@@ -119,21 +129,21 @@ fn server_folders(store: &Store, account: &Account) -> Result<Vec<Folder>> {
 }
 
 /// Run `criteria` in each folder, and download the newest matches that
-/// aren't here, [`SERVER_HITS`] in all. With `slim`, big emails come
-/// without their attachments, as in sync.
+/// aren't here, `budget` in all ([`SERVER_HITS`] for a search). With
+/// `slim`, big emails come without their attachments, as in sync.
 pub(crate) fn search_folders<T: std::io::Read + std::io::Write>(
     store: &Store,
     session: &mut imap::Session<T>,
     account: &Account,
     folders: &[Folder],
     criteria: &ImapSearch,
+    mut budget: usize,
     slim: bool,
 ) -> Result<ServerFound> {
     // Strings in the criteria are UTF-8 when they aren't plain ASCII; the
     // server has to be told, or it reads them as ASCII and fails.
     let command = if criteria.utf8 { format!("CHARSET UTF-8 {}", criteria.criteria) } else { criteria.criteria.clone() };
     let mut found = ServerFound::default();
-    let mut budget = SERVER_HITS;
     for folder in folders {
         // Read-only: searching mustn't change anything on the server.
         let mbox = session.examine(&folder.path).with_context(|| format!("opening {}", folder.path))?;

@@ -16,11 +16,16 @@
 //! own. It keeps its connections open between searches. Answers are for a
 //! query, not a generation: a local search run again for another reason
 //! (a sync finishing) mustn't throw away the server's answer.
+//!
+//! Between searches, the same thread brings the last year's mail onto this
+//! computer, a small batch at a time (`backfill.rs`), on the same
+//! connections; a search waits for at most one batch.
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use nightpost_core::engine::{ServerFound, ServerSearch};
 use nightpost_core::{MailboxView, Store, ThreadSummary};
 use std::path::PathBuf;
+use std::time::Instant;
 
 /// How many conversations a search lists, as the list does unsearched.
 const LIMIT: usize = 500;
@@ -190,7 +195,24 @@ fn run(db: PathBuf, rx: Receiver<Ask>, tx: Sender<Found>, ctx: eframe::egui::Con
 fn run_server(db: PathBuf, rx: Receiver<String>, tx: Sender<ServerDone>, ctx: eframe::egui::Context) {
     let mut store: Option<Store> = None;
     let mut search = ServerSearch::default();
-    while let Ok(mut query) = rx.recv() {
+    let mut backfill = crate::backfill::Pace::new(Instant::now());
+    loop {
+        // A search, or else the backfill's next step when it's due.
+        let mut query = match rx.recv_timeout(backfill.due.saturating_duration_since(Instant::now())) {
+            Ok(query) => query,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                if store.is_none() {
+                    store = Store::open(&db).map_err(|e| log::warn!("backfill: couldn't open the database: {e:#}")).ok();
+                }
+                match &store {
+                    Some(s) => backfill.step(s, &mut search, Instant::now()),
+                    // Try again at the next step's time, not straight away.
+                    None => backfill = crate::backfill::Pace::new(Instant::now()),
+                }
+                continue;
+            }
+        };
         // A server search takes a while; only the newest one matters.
         while let Ok(newer) = rx.try_recv() {
             query = newer;

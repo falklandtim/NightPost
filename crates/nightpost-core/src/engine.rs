@@ -1190,7 +1190,9 @@ fn demo_attachment(filename: &str) -> Vec<u8> {
 
 mod actions;
 pub mod gmail_labels;
+mod backfill;
 mod server_search;
+pub use backfill::{since_criteria, Backfill, BACKFILL_BATCH, BACKFILL_DAYS};
 pub use server_search::{ServerFound, ServerSearch, SERVER_HITS};
 pub(crate) use actions::imap_quote;
 use actions::{copies_by_folder, move_sources, uid_copy};

@@ -56,6 +56,10 @@ The first time you open this version, NightPost adds your mail to its search ind
 
 NightPost keeps only your newer mail on this computer (for most folders, the newest 300 emails and whatever arrived since). So about a second after you stop typing, it also asks your mail servers, and "Searching older mail on the server…" shows under the results. Gmail searches all your mail with its own search; other servers search each folder except Trash and Spam. Matches that weren't on this computer are downloaded (up to 50 of the newest for each account, without their attachments, which come when you open them) and listed under **From the server**, below the rest. They stay on this computer, so searching for them again is instant. If more matched, the line under the results says how many: add words to narrow the search. With no connection, the line says the server couldn't be searched, and you still see what's on this computer. The iPhone works the same way: with no folder open, a search looks through all the mail on the phone, whichever list you were in, and then asks the servers; with a folder open, it searches that folder on the phone only.
 
+### The last year, without a connection
+
+On the Mac and on Linux, NightPost also brings the rest of the last year's mail onto your computer, in the background: the headers and text of each email, not its attachments (they come when you open them). It starts a couple of minutes after NightPost opens, takes a little at a time so your new mail always comes first, and looks again every few hours. Once it's done, a search finds anything from the last year at once, even with no connection; for older mail, NightPost asks the server as above. The first time, with a lot of mail, it can take a while and adds to the space NightPost uses on disk. The iPhone doesn't do this: it keeps only your newest mail, and asks the server for the rest.
+
 Search uses Gmail's syntax, so if you know Gmail's you know NightPost's. Words you type must all be found. You can also:
 
 | Type | To find |

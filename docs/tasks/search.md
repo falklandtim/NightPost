@@ -1,6 +1,6 @@
 # Search: from garbage to great
 
-A plan, written 2026-12-11. Phases 1 to 3 are built (2026-12-11, see their notes), and the first part of phase 4 (server search, on the desktop and the iPhone); the rest is not.
+A plan, written 2026-12-11. Phases 1 to 3 are built (2026-12-11, see their notes), and most of phase 4 (server search on the desktop and the iPhone, and the desktop's backfill); the MCP tool's server search is not.
 
 ## Why search is bad today
 
@@ -212,6 +212,26 @@ This is the biggest single fix, because today most of Tim's mail can't be found.
   asked 900 ms after typing pauses; finds are listed under "From the server", with the desktop's
   line under them. Results aren't split into pinned and the rest: best first. Seen in the
   simulator with the demo accounts; not yet on a phone with a real account.
+- **Backfill, desktop, 2026-12-11** (`engine/backfill.rs`, `nightpost/src/backfill.rs`). Not on
+  the iPhone (Tim: a year of mail is too much for the phone), and no preference yet. How it works:
+  - **Through server search's path**: `ServerSearch::backfill` is a `UID SEARCH SINCE <a year
+    ago>` in the same folders (Gmail's All Mail; elsewhere all but Trash and Spam), downloading
+    the newest 20 missing (`BACKFILL_BATCH`) the same way, slim. Nothing is remembered between
+    steps or launches: each step's search says what's still missing.
+  - **On the `server-search` thread, between searches**, on its kept connections: no extra
+    connection to any server, and a search waits for at most one step. From 2 minutes after
+    launch, one account at a time, 3 s between steps; a finished pass looks again in 6 hours.
+  - **Stops when stuck**: a step that leaves as much missing as the one before ends the account's
+    pass (an email that can't be saved, such as the sync state, would otherwise be fetched for
+    ever). A failed step is logged and waits for the next pass.
+  - **Demo path**: the work demo account has one older email from the last year on its pretend
+    server ("Northwind contract renewal"), which the backfill brings down; the older ones stay
+    for server search.
+  - **To check on a real account (Tim)**: the log's "backfill: account N: … downloaded" lines, the
+    database's size afterwards, and that the Inbox still syncs promptly meanwhile.
+  - **Known gap** (server search has it too): on Gmail, an email still in the Inbox but older than
+    the newest 300 there comes down into All Mail only, so it's listed under Archive. Searching
+    the Inbox first in each step would fix it, at a second or so a step on Gmail.
 - **Not yet**: the MCP `search` tool searches only local mail. It could call
   `engine::ServerSearch` behind a `server: true` option, since it downloads.
 

@@ -58,7 +58,7 @@ fn finds_and_downloads_mail_that_isnt_here() {
         lit(EMAIL)
     );
     let mut s = session(&replies, &sent);
-    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("report"), false).unwrap();
+    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("report"), SERVER_HITS, false).unwrap();
     assert_eq!(found, ServerFound { missing: 1, fetched: 1, threads: vec![(account.id, "r1@example.com".into())] });
     let sent = sent_text(&sent);
     // Read-only, and Gmail's own search syntax.
@@ -80,7 +80,7 @@ fn skips_mail_thats_already_here() {
     store.insert_message(&m).unwrap();
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = session(&opened(1, "41"), &sent);
-    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("report"), false).unwrap();
+    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("report"), SERVER_HITS, false).unwrap();
     assert_eq!(found, ServerFound::default());
     assert!(!sent_text(&sent).contains("FETCH"), "{}", sent_text(&sent));
     let _ = std::fs::remove_file(&p);
@@ -93,7 +93,7 @@ fn leaves_a_renumbered_folder_to_sync() {
     let (store, account, folder, p) = all_mail("validity");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = session("a1 OK logged in\r\n* 3 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\na2 OK [READ-ONLY] done\r\n", &sent);
-    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("report"), false).unwrap();
+    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("report"), SERVER_HITS, false).unwrap();
     assert_eq!(found, ServerFound::default());
     assert!(!sent_text(&sent).contains("SEARCH"));
     let _ = std::fs::remove_file(&p);
@@ -105,7 +105,7 @@ fn says_when_the_search_is_utf8() {
     let (store, account, folder, p) = all_mail("utf8");
     let sent = Rc::new(RefCell::new(Vec::new()));
     let mut s = session(&opened(1, ""), &sent);
-    search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("café"), false).unwrap();
+    search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("café"), SERVER_HITS, false).unwrap();
     assert!(sent_text(&sent).contains("a3 UID SEARCH CHARSET UTF-8 X-GM-RAW \"café\"\r\n"), "{}", sent_text(&sent));
     let _ = std::fs::remove_file(&p);
 }
@@ -121,7 +121,7 @@ fn downloads_only_the_newest_matches() {
     // batches of downloads), which is survived.
     let replies = format!("{}a4 OK done\r\na5 OK done\r\na6 OK done\r\n", opened(1, &uids.join(" ")));
     let mut s = session(&replies, &sent);
-    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("the"), false).unwrap();
+    let found = search_folders(&store, &mut s, &account, std::slice::from_ref(&folder), &gmail("the"), SERVER_HITS, false).unwrap();
     assert_eq!((found.missing, found.fetched), (60, SERVER_HITS));
     assert!(found.threads.is_empty());
     let sent = sent_text(&sent);
