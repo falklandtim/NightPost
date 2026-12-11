@@ -972,3 +972,5 @@ impl NightPostApp {
 
 #[cfg(test)]
 mod ui_tests;
+#[cfg(test)]
+mod search_ui_tests;

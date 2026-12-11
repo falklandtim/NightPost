@@ -1,6 +1,6 @@
 # Search: from garbage to great
 
-A plan, written 2026-12-11. Nothing here is built yet.
+A plan, written 2026-12-11. Phase 1 is built (2026-12-11, see its notes); the rest is not.
 
 ## Why search is bad today
 
@@ -62,6 +62,24 @@ Each phase is its own change, with tests, and useful on its own. Phases 1 to 3 f
 - `snippet()` gives the matching words to show in the list, highlighted.
 - Test: a scaled-up demo database (say 100,000 synthetic messages) with timings for a set of
   queries, so later changes can't make it slower unseen.
+
+**Built, 2026-12-11** (`store/search.rs`, tests in `store/search/tests.rs`). How it differs from
+the plan above:
+
+- The index **holds its own copy of the text** rather than pointing at `messages` (external
+  content). External content can't use a view with `json_each` (needed for attachment names),
+  and a row missing from an external-content index corrupts it, so it would have to be built in
+  the same transaction as its triggers, blocking `Store::open` for seconds. With its own copy,
+  `index_in_background` fills older mail afterwards, safely. Cost: on a scratch copy of Tim's
+  database (6,925 messages, 298 MB) the index adds 87 MB; a contentless index would add 41 MB but
+  can't give `snippet()`.
+- One index row per `messages` row, so Gmail's copies are indexed once per label; results are
+  still one row per conversation.
+- The snippet is plain text (the body around the match). Highlighting the words is phase 3's
+  list work.
+- Timings (`searches_many_messages_quickly`, ignored, run with `--release -- --ignored`):
+  100,000 messages, every query 100 ms or less on the MacBook Pro, from about 1 s before
+  snippets were made in one pass. Filling the index for 6,925 real messages took about 2.5 s.
 
 ### Phase 2: one query language, shared everywhere (core)
 

@@ -48,16 +48,23 @@ Your tabs and rules are kept on the mail server, so every computer running Night
 
 ## Searching
 
-Click the search box at the top right, or press ⌘ F or `/`. Type words to find them in the subject, sender or text. You can narrow a search:
+Click the search box at the top right, or press ⌘ F or `/`. Type words to find them in the subject, sender, To and Cc, text or attachment names. The best matches come first: a word in the subject counts for more than one in the text, and newer mail wins a tie. Under each result you see the part of the email that matched.
+
+Words match from their start, so you can stop part way: `inv` finds "invoice", but `art` doesn't find "start". Capitals and accents don't matter: `cafe` finds "Café". Trash and Spam are left out unless you ask for them.
+
+The first time you open this version, NightPost adds your mail to its search index in the background; that takes a few seconds, and until then a search may miss some older mail. Only the mail on this computer is searched (for most folders, the newest 300 emails and whatever arrived since).
+
+You can narrow a search:
 
 | Type | To find |
 |---|---|
 | `from:anna` | mail from Anna |
-| `to:sam@example.com` | mail to that address |
+| `to:sam@example.com` | mail to (or copied to) that address |
 | `subject:invoice` | "invoice" in the subject |
 | `is:unread`, `is:starred`, `is:pinned` | unread, starred or pinned conversations |
 | `has:attachment` | conversations with attachments |
 | `category:promotions` | one Inbox tab |
+| `in:trash`, `in:spam` | mail in Trash or Spam |
 
 Combine them, for example `from:anna has:attachment`. Press Esc to clear the search.
 

@@ -131,7 +131,7 @@ fn own_tabs() {
     assert!(!subjects(&h).iter().any(|s| s.contains("November roast")));
 }
 
-fn harness(theme: &str) -> Harness<'static, NightPostApp> {
+pub(super) fn harness(theme: &str) -> Harness<'static, NightPostApp> {
     harness_with(theme, |_| {})
 }
 
@@ -163,7 +163,7 @@ fn save_ui(h: &mut Harness<'static>, name: &str) {
     }
 }
 
-fn save(h: &mut Harness<'static, NightPostApp>, name: &str) {
+pub(super) fn save(h: &mut Harness<'static, NightPostApp>, name: &str) {
     match h.render() {
         Ok(img) => {
             let p = shots_dir().join(format!("{name}.png"));

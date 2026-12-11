@@ -103,6 +103,8 @@ fn main() -> Result<()> {
             if demo {
                 nightpost_core::demo::seed(&store)?;
             }
+            // Mail saved before the search index existed, indexed once.
+            store::index_in_background(store.path().to_path_buf());
             mcp::Server::new(store).run_stdio()
         }
         Some("themes") => {
@@ -192,6 +194,8 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
 fn run_gui(demo: bool, wayland: bool) -> Result<()> {
     migrate_window_settings();
     let store = Store::open(&store::default_db_path())?;
+    // Mail saved before the search index existed, indexed once.
+    store::index_in_background(store.path().to_path_buf());
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("NightPost")

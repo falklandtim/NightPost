@@ -261,6 +261,8 @@ impl Mail {
             return Err(fail("NightPost's folders can't change while it's running"));
         }
         let store = Store::open_default()?;
+        // Mail saved before the search index existed, indexed once.
+        nightpost_core::store::index_in_background(store.path().to_path_buf());
         Ok(Arc::new(Self { store: Mutex::new(store), progress: Mutex::new(None) }))
     }
 

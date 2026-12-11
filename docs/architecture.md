@@ -22,7 +22,8 @@ nightpost (binary)
 ├── mac_web.rs         macOS: WKWebView set up for those two (messages, links, background)
 ├── prefs.rs, onboarding.rs, avatars.rs, contacts.rs, attachments.rs, …
 └── uses nightpost-core
-        ├── store/         SQLite: accounts, folders, mail, snoozes, pins, tabs (a file each)
+        ├── store/         SQLite: accounts, folders, mail, snoozes, pins, tabs (a file each);
+        │                  store/search.rs is the full-text search index (FTS5)
         ├── engine.rs      IMAP sync, folders, drafts, sending and attachments
         ├── engine/actions.rs  read, star, move, undo and labels, each retried once if the server refuses with a passing fault
         ├── engine/gmail_labels.rs  which Gmail labels a sync asks about: those holding a message that changed, and all every half hour
@@ -64,6 +65,7 @@ The UI thread draws each frame and never waits on the network.
 | push | One IMAP IDLE connection per account on its Inbox, run by a supervisor that replaces stalled ones, re-issued every 8 minutes and restarted after sleep. Every IMAP connection sends TCP keepalives after 60 quiet seconds (`engine::open_tcp`), so a silent IDLE isn't dropped on the way. A change from the server goes to the `inbox` thread. | `worker::push` |
 | `inbox` | Syncs just the Inbox of each account push says changed, at once, apart from `sync`, so new mail never waits behind a full sync (Gmail's can take minutes). Pushes that queue up meanwhile become one sync per account; accounts run side by side, each with its own connection and database handle. It may sync an Inbox at the same moment as `sync` does; the store keeps one row per folder and UID, so that's safe. | `inbox_lane::spawn` |
 | `actions` | Takes each `Cmd` from the UI and runs it on its own short-lived thread. Commands on the same conversation take turns in the order sent (`Turns`), so an undo never overtakes its action. At most three run against one account's server at once (`Lanes`), so a burst doesn't hit Gmail's connection limit. | `worker::Worker::spawn` |
+| `search-index` | Once, at launch: adds mail saved before the search index existed to it, 500 messages per transaction, then ends. Later launches find nothing to do. The MCP server and the iPhone app start it too. | `store::index_in_background` |
 | `avatars-N` | A few sender-picture lookups at a time (Contacts photo, BIMI logo, site icon). | `worker::Worker::spawn` |
 | GTK (Linux only) | GTK 4's main loop (a `glib::MainLoop`), for WebKitGTK 6.0: the composer windows and the off-screen HTML view. Other threads post work to it. | `web_host` |
 | `blitz-fetch-0` … `-3` (Blitz engine only) | Fetch an email's web pictures, style sheets and fonts for Blitz, once remote content is allowed, so the UI thread never waits on them. Started the first time they're needed; they end when the engine is switched back to WebKit. | `app/blitz_net.rs` `Pool::new` |
@@ -85,7 +87,7 @@ Archiving a conversation, for example:
 
 | What | Where |
 |---|---|
-| Accounts, folders (and each one's status at its last full check, `folder_status`), cached mail (headers, bodies, attachment names), snoozes, pins, tabs and rules, signatures, sync health and activity | SQLite (`store/`). Tables are created with `CREATE TABLE IF NOT EXISTS`; columns added later get guarded `ALTER TABLE` migrations in `Store::open`. The `outbox` table is created but unused: Undo Send holds the message in memory, and quitting sends it first. |
+| Accounts, folders (and each one's status at its last full check, `folder_status`), cached mail (headers, bodies, attachment names), snoozes, pins, tabs and rules, signatures, sync health and activity | SQLite (`store/`). Tables are created with `CREATE TABLE IF NOT EXISTS`; columns added later get guarded `ALTER TABLE` migrations in `Store::open`. The `outbox` table is created but unused: Undo Send holds the message in memory, and quitting sends it first. The search index, `messages_fts` (an FTS5 table over subject, sender, To and Cc, body text and attachment names), is kept in step with `messages` by triggers in the database, so older copies writing mail keep it right too; it holds its own copy of the text, so a missing row never corrupts it and older mail can be added in the background. |
 | Passwords, Google refresh tokens, the Google client secret | The system keychain (`credentials.rs`): macOS Keychain, Secret Service on Linux. Never in the database. |
 | Window size, theme, list options, open folders, collapsed accounts | eframe's settings storage (keys `nightpost.*` in `app/mod.rs`) |
 | Attachment files | Fetched when first opened and cached in the system cache folder (`attachments/`); the server keeps the real copy |

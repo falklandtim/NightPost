@@ -3,7 +3,8 @@
 //! migrations. Each subject has its own file, all adding to [`Store`]:
 //! `accounts.rs`, `folders.rs`, `messages.rs`, `threads.rs` (the
 //! conversation list), `snoozes.rs`, `pins.rs`, `categories.rs` (inbox
-//! tabs), `signatures.rs` and `contacts.rs`. The tests are in `tests.rs`.
+//! tabs), `signatures.rs`, `contacts.rs` and `search.rs` (the full-text
+//! index). The tests are in `tests.rs`.
 //!
 //! The database runs in WAL mode so the desktop app, the background sync
 //! worker and the MCP server process can all use it at the same time.
@@ -21,9 +22,12 @@ mod contacts;
 mod folders;
 mod messages;
 mod pins;
+mod search;
 mod signatures;
 mod snoozes;
 mod threads;
+
+pub use search::index_in_background;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS accounts (
@@ -206,6 +210,7 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(search::SCHEMA)?;
         let store = Self { conn, path: path.to_path_buf() };
         // Databases from before HTML signatures lack the column.
         let has_html: bool = store
