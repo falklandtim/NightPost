@@ -443,8 +443,12 @@ impl Worker {
                         let all_accounts: Vec<Account> = store.accounts().unwrap_or_default().into_iter().filter(|a| !a.demo).collect();
                         // Pushed changes: just the Inbox, quietly.
                         for a in all_accounts.iter().filter(|a| plan.inboxes.contains(&a.id) && !plan.covers_fully(a.id)) {
+                            let started = Instant::now();
                             // A failure is recorded in the activity log.
-                            if engine::sync_inbox(&store, a).is_ok() {
+                            let ok = engine::sync_inbox(&store, a).is_ok();
+                            // With the "push: … changed" line, this shows how long new mail took to arrive.
+                            log::info!("sync: Inbox of account {} checked in {:.1} s{}", a.id, started.elapsed().as_secs_f64(), if ok { "" } else { " (failed)" });
+                            if ok {
                                 let _ = ev.send(Event::Changed);
                                 ctx.request_repaint();
                             }
@@ -456,7 +460,11 @@ impl Worker {
                             last = Instant::now();
                         }
                         let accounts: Vec<Account> = all_accounts.into_iter().filter(|a| plan.covers_fully(a.id)).collect();
+                        let (count, started) = (accounts.len(), Instant::now());
+                        log::info!("sync: full check of {count} account(s) started");
                         let (new, errors) = sync_side_by_side(&store, accounts, &ev, &ctx);
+                        // Pushed Inbox changes wait for this, so its length matters.
+                        log::info!("sync: full check of {count} account(s) took {:.1} s", started.elapsed().as_secs_f64());
                         let _ = ev.send(Event::SyncFinished { new, errors });
                         ctx.request_repaint();
                     }
@@ -1024,6 +1032,7 @@ mod push {
                 let _ = sync_tx.send(SyncReq::Inbox(id));
                 let r = idle::watch(&mut session, &inbox, idle::CYCLE, |event| {
                     if event == IdleEvent::Changed {
+                        log::info!("push: account {id}: the server says the Inbox changed");
                         let _ = sync_tx.send(SyncReq::Inbox(id));
                     }
                     current(watches, id, generation)

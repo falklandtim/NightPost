@@ -69,11 +69,15 @@ fn main() -> Result<()> {
     let demo = args.iter().any(|a| a == "--demo");
     args.retain(|a| a != "--demo");
     // Logs go to the log file, and to stderr (never stdout, the MCP stream).
-    logging::init(match args.first().map(String::as_str) {
+    let mode = match args.first().map(String::as_str) {
         Some("mcp") => "mcp",
         Some(_) => "cli",
         None => "app",
-    });
+    };
+    logging::init(mode);
+    // Marks each launch in the log, so a gap in syncing can be told from
+    // NightPost not running.
+    log::info!("NightPost {} started ({mode})", env!("CARGO_PKG_VERSION"));
 
     // A Flatpak's first run brings the installed copy's mail and settings
     // across, once. Never for a demo (demo runs mustn't read real mail) or a
