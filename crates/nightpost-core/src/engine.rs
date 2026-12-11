@@ -288,7 +288,10 @@ fn sync_folders_and_labels<T: std::io::Read + std::io::Write>(
     let chosen: Vec<Folder> = if sweep {
         labels
     } else {
-        match gmail_labels::touched(store, session, &sources) {
+        let started = std::time::Instant::now();
+        let touched = gmail_labels::touched(store, session, &sources);
+        log_if_slow(account.id, "All Mail, Trash and Spam", "asked what changed", started.elapsed());
+        match touched {
             Ok(touched) => {
                 let (chosen, waiting): (Vec<Folder>, Vec<Folder>) = labels.into_iter().partition(|f| touched.contains(&f.id));
                 tally.waiting = waiting.len();
@@ -312,6 +315,23 @@ fn sync_folders_and_labels<T: std::io::Read + std::io::Write>(
         gmail_labels::swept(store, account.id, now);
     }
     Ok(tally.and(rest))
+}
+
+/// A folder's check taking longer than this is named in the log, to show
+/// where a slow sync's time goes.
+const SLOW_FOLDER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The log line for one folder's check, if it was slow: which folder, what
+/// was done (`what`) and how long it took. Folder names only, no mail.
+fn slow_folder_line(account: AccountId, path: &str, what: &str, took: std::time::Duration) -> Option<String> {
+    (took >= SLOW_FOLDER).then(|| format!("sync: account {account}: {path} took {:.1} s ({what})", took.as_secs_f64()))
+}
+
+/// Log [`slow_folder_line`]'s line, if there is one.
+fn log_if_slow(account: AccountId, path: &str, what: &str, took: std::time::Duration) {
+    if let Some(line) = slow_folder_line(account, path, what, took) {
+        log::info!("{line}");
+    }
 }
 
 /// What one account's check of its folders came to.
@@ -363,6 +383,7 @@ fn sync_folders<T: std::io::Read + std::io::Write>(
     let mut tally = Tally::default();
     for (i, f) in folders.iter().enumerate() {
         progress(SyncProgress::Folder { account_id: account.id, name: f.name.clone(), done: i, total });
+        let started = std::time::Instant::now();
         // One STATUS question instead of a full check, for every folder
         // but the Inbox (always checked: it's one folder, and its tabs
         // are sorted as it syncs). A failed question just means a full check.
@@ -375,6 +396,7 @@ fn sync_folders<T: std::io::Read + std::io::Write>(
         };
         if check == sync_plan::Check::Skip {
             tally.unchanged += 1;
+            log_if_slow(account.id, &f.path, "unchanged", started.elapsed());
             continue;
         }
         let attempt = |s: &mut imap::Session<T>| match check {
@@ -382,6 +404,12 @@ fn sync_folders<T: std::io::Read + std::io::Write>(
             _ => sync_folder_slim_first(store, s, account, f, &reconnect),
         };
         let (result, connected) = retry_on_new_connection(session, attempt, |s| s.noop().is_ok(), &reconnect);
+        let what = match (check, result.is_ok()) {
+            (_, false) => "failed",
+            (sync_plan::Check::FlagsSince(_), true) => "just flags",
+            _ => "in full",
+        };
+        log_if_slow(account.id, &f.path, what, started.elapsed());
         if !connected {
             // No way back to the server: say so once, not once per folder.
             tally.failed += total - i;

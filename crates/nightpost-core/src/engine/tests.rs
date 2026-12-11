@@ -684,3 +684,13 @@ fn a_folder_already_here_is_found_without_signing_in() {
     assert_eq!(create_folder_in(&store, &account, None, "promotions").unwrap(), have);
     assert!(create_folder_in(&store, &account, None, "New label").is_err(), "a new one does need the server");
 }
+
+/// A folder whose check takes 2 s or more is named in the log, with what
+/// was done; quicker ones aren't, so the log stays short.
+#[test]
+fn slow_folders_are_named_in_the_log() {
+    use std::time::Duration;
+    assert_eq!(super::slow_folder_line(5, "[Gmail]/All Mail", "just flags", Duration::from_millis(12_340)).as_deref(), Some("sync: account 5: [Gmail]/All Mail took 12.3 s (just flags)"));
+    assert_eq!(super::slow_folder_line(5, "Receipts", "unchanged", Duration::from_secs(2)).as_deref(), Some("sync: account 5: Receipts took 2.0 s (unchanged)"));
+    assert_eq!(super::slow_folder_line(5, "Receipts", "unchanged", Duration::from_millis(1_999)), None);
+}
