@@ -15,6 +15,7 @@ nightpost (binary)
 ├── main.rs            start-up: the window, or `nightpost mcp`, or `nightpost themes`
 ├── app/               the window (state in mod.rs; one file per part, see below)
 ├── worker.rs          background threads: sync, push, actions, sender pictures
+├── inbox_lane.rs      syncs an Inbox the moment push says it changed, apart from the full sync
 ├── composer.rs        compose / reply / forward windows
 ├── web_host.rs        native windows holding a web page (the formatted composer)
 ├── mail_view.rs       HTML email in the reading pane (WebKit / WebKitGTK)
@@ -58,8 +59,9 @@ The UI thread draws each frame and never waits on the network.
 | Thread | Does | Started in |
 |---|---|---|
 | UI (main) | egui: draws, handles input, changes the local store at once | `main.rs`, `app/` |
-| `sync` | One sync at a time, every 5 minutes or on request. Requests that queue up meanwhile are merged (`SyncPlan`). A pushed change syncs just that Inbox. The accounts run side by side, a scoped thread each with its own connection and database handle (`engine::sync_accounts`). Within an account, folders go in order of importance; unchanged ones are skipped, and ones where only flags changed fetch just those (`CHANGEDSINCE`, `sync_plan.rs`); big emails come without attachments (`slim_fetch.rs`). After mail, each account's server state (snoozes, pins, tabs) is merged. | `worker::Worker::spawn` |
-| push | One IMAP IDLE connection per account on its Inbox, run by a supervisor that replaces stalled ones, re-issued every 8 minutes and restarted after sleep. Every IMAP connection sends TCP keepalives after 60 quiet seconds (`engine::open_tcp`), so a silent IDLE isn't dropped on the way. A change from the server asks `sync` for that Inbox. | `worker::push` |
+| `sync` | One sync at a time, every 5 minutes or on request. Requests that queue up meanwhile are merged (`SyncPlan`). The accounts run side by side, a scoped thread each with its own connection and database handle (`engine::sync_accounts`). Within an account, folders go in order of importance; unchanged ones are skipped, and ones where only flags changed fetch just those (`CHANGEDSINCE`, `sync_plan.rs`); big emails come without attachments (`slim_fetch.rs`). After mail, each account's server state (snoozes, pins, tabs) is merged. | `worker::Worker::spawn` |
+| push | One IMAP IDLE connection per account on its Inbox, run by a supervisor that replaces stalled ones, re-issued every 8 minutes and restarted after sleep. Every IMAP connection sends TCP keepalives after 60 quiet seconds (`engine::open_tcp`), so a silent IDLE isn't dropped on the way. A change from the server goes to the `inbox` thread. | `worker::push` |
+| `inbox` | Syncs just the Inbox of each account push says changed, at once, apart from `sync`, so new mail never waits behind a full sync (Gmail's can take minutes). Pushes that queue up meanwhile become one sync per account; accounts run side by side, each with its own connection and database handle. It may sync an Inbox at the same moment as `sync` does; the store keeps one row per folder and UID, so that's safe. | `inbox_lane::spawn` |
 | `actions` | Takes each `Cmd` from the UI and runs it on its own short-lived thread. Commands on the same conversation take turns in the order sent (`Turns`), so an undo never overtakes its action. At most three run against one account's server at once (`Lanes`), so a burst doesn't hit Gmail's connection limit. | `worker::Worker::spawn` |
 | `avatars-N` | A few sender-picture lookups at a time (Contacts photo, BIMI logo, site icon). | `worker::Worker::spawn` |
 | GTK (Linux only) | GTK 4's main loop (a `glib::MainLoop`), for WebKitGTK 6.0: the composer windows and the off-screen HTML view. Other threads post work to it. | `web_host` |

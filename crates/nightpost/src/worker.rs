@@ -309,15 +309,14 @@ pub enum Event {
     Avatar(String, Option<crate::avatars::Picture>),
 }
 
-/// A request for the sync thread.
+/// A request for the sync thread. (A change pushed to an Inbox goes to the
+/// Inbox lane instead, `inbox_lane`, so it never waits for these.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncReq {
     /// Every account, every folder (the timer, Refresh, waking from sleep).
     All,
     /// One account, every folder.
     Account(AccountId),
-    /// One account's Inbox: the server pushed a change.
-    Inbox(AccountId),
 }
 
 /// Requests merged into one round of syncing.
@@ -325,7 +324,6 @@ pub enum SyncReq {
 pub struct SyncPlan {
     pub all: bool,
     pub accounts: std::collections::BTreeSet<AccountId>,
-    pub inboxes: std::collections::BTreeSet<AccountId>,
 }
 
 impl From<SyncReq> for SyncPlan {
@@ -342,9 +340,6 @@ impl SyncPlan {
             SyncReq::All => self.all = true,
             SyncReq::Account(a) => {
                 self.accounts.insert(a);
-            }
-            SyncReq::Inbox(a) => {
-                self.inboxes.insert(a);
             }
         }
     }
@@ -441,21 +436,6 @@ impl Worker {
                             plan.add(r);
                         }
                         let all_accounts: Vec<Account> = store.accounts().unwrap_or_default().into_iter().filter(|a| !a.demo).collect();
-                        // Pushed changes: just the Inbox, quietly.
-                        for a in all_accounts.iter().filter(|a| plan.inboxes.contains(&a.id) && !plan.covers_fully(a.id)) {
-                            let started = Instant::now();
-                            // A failure is recorded in the activity log.
-                            let ok = engine::sync_inbox(&store, a).is_ok();
-                            // With the "push: … changed" line, this shows how long new mail took to arrive.
-                            log::info!("sync: Inbox of account {} checked in {:.1} s{}", a.id, started.elapsed().as_secs_f64(), if ok { "" } else { " (failed)" });
-                            if ok {
-                                let _ = ev.send(Event::Changed);
-                                ctx.request_repaint();
-                            }
-                        }
-                        if !plan.all && plan.accounts.is_empty() {
-                            continue;
-                        }
                         if plan.all {
                             last = Instant::now();
                         }
@@ -463,7 +443,6 @@ impl Worker {
                         let (count, started) = (accounts.len(), Instant::now());
                         log::info!("sync: full check of {count} account(s) started");
                         let (new, errors) = sync_side_by_side(&store, accounts, &ev, &ctx);
-                        // Pushed Inbox changes wait for this, so its length matters.
                         log::info!("sync: full check of {count} account(s) took {:.1} s", started.elapsed().as_secs_f64());
                         let _ = ev.send(Event::SyncFinished { new, errors });
                         ctx.request_repaint();
@@ -472,8 +451,11 @@ impl Worker {
                 .expect("spawn sync thread");
         }
 
-        // Push: an IMAP IDLE connection per account, kept alive by a supervisor.
-        push::spawn(db.clone(), sync_tx.clone(), ev_tx.clone(), ctx.clone());
+        // Push: an IMAP IDLE connection per account, kept alive by a
+        // supervisor. A change it hears of goes to the Inbox lane, which
+        // syncs that Inbox at once, even during a full sync.
+        let inbox_tx = crate::inbox_lane::spawn(db.clone(), ev_tx.clone(), ctx.clone());
+        push::spawn(db.clone(), sync_tx.clone(), inbox_tx, ev_tx.clone(), ctx.clone());
 
         // Command dispatcher: each action runs on its own short-lived thread.
         std::thread::Builder::new()
@@ -929,7 +911,7 @@ mod push {
 
     pub(super) type Watches = Arc<Mutex<HashMap<AccountId, Watch>>>;
 
-    pub fn spawn(db: PathBuf, sync_tx: Sender<SyncReq>, ev: Sender<Event>, ctx: eframe::egui::Context) {
+    pub fn spawn(db: PathBuf, sync_tx: Sender<SyncReq>, inbox_tx: Sender<AccountId>, ev: Sender<Event>, ctx: eframe::egui::Context) {
         let watches: Watches = Default::default();
         let notify = move |store: &Store, ev: &Sender<Event>, id: AccountId, st: PushState| {
             use nightpost_core::activity::Push;
@@ -983,11 +965,11 @@ mod push {
                         }
                     };
                     if let Some(generation) = start {
-                        let (db, sync_tx, ev, watches, notify) = (db.clone(), sync_tx.clone(), ev.clone(), watches.clone(), notify.clone());
+                        let (db, inbox_tx, ev, watches, notify) = (db.clone(), inbox_tx.clone(), ev.clone(), watches.clone(), notify.clone());
                         let id = a.id;
                         let _ = std::thread::Builder::new()
                             .name(format!("push-{id}"))
-                            .spawn(move || run(&db, id, generation, &watches, &sync_tx, &|store, st| notify(store, &ev, id, st)));
+                            .spawn(move || run(&db, id, generation, &watches, &inbox_tx, &|store, st| notify(store, &ev, id, st)));
                     }
                 }
                 std::thread::sleep(CHECK);
@@ -1008,7 +990,7 @@ mod push {
         }
     }
 
-    pub(super) fn run(db: &std::path::Path, id: AccountId, generation: u64, watches: &Watches, sync_tx: &Sender<SyncReq>, notify: &dyn Fn(&Store, PushState)) {
+    pub(super) fn run(db: &std::path::Path, id: AccountId, generation: u64, watches: &Watches, inbox_tx: &Sender<AccountId>, notify: &dyn Fn(&Store, PushState)) {
         let Ok(store) = Store::open(db) else { return };
         let mut failures = 0u32;
         while current(watches, id, generation) {
@@ -1029,11 +1011,11 @@ mod push {
                 notify(&store, PushState::Live);
                 failures = 0;
                 // Catch up on anything that arrived while disconnected.
-                let _ = sync_tx.send(SyncReq::Inbox(id));
+                let _ = inbox_tx.send(id);
                 let r = idle::watch(&mut session, &inbox, idle::CYCLE, |event| {
                     if event == IdleEvent::Changed {
                         log::info!("push: account {id}: the server says the Inbox changed");
-                        let _ = sync_tx.send(SyncReq::Inbox(id));
+                        let _ = inbox_tx.send(id);
                     }
                     current(watches, id, generation)
                 });
@@ -1178,9 +1160,9 @@ mod tests {
             w.lock().unwrap().insert(id, push::Watch { generation: 2, beat: Instant::now(), unsupported: false });
             drop(conn);
         });
-        let (sync_tx, _sync_rx) = crossbeam_channel::unbounded();
+        let (inbox_tx, _inbox_rx) = crossbeam_channel::unbounded();
         let told = Mutex::new(vec![]);
-        push::run(&db, id, 1, &watches, &sync_tx, &|_, st| told.lock().unwrap().push(format!("{st:?}")));
+        push::run(&db, id, 1, &watches, &inbox_tx, &|_, st| told.lock().unwrap().push(format!("{st:?}")));
         server.join().unwrap();
         let told = told.into_inner().unwrap();
         assert!(!told.iter().any(|s| s.starts_with("Retrying")), "{told:?}");
@@ -1262,12 +1244,11 @@ mod tests {
 
     #[test]
     fn sync_requests_merge() {
-        let mut p = SyncPlan::from(SyncReq::Inbox(1));
-        p.add(SyncReq::Inbox(1));
-        p.add(SyncReq::Inbox(2));
+        let mut p = SyncPlan::from(SyncReq::Account(2));
         p.add(SyncReq::Account(2));
+        p.add(SyncReq::Account(3));
         assert!(!p.all && !p.covers_fully(1) && p.covers_fully(2));
-        assert_eq!(p.inboxes.len(), 2, "duplicates collapse");
+        assert_eq!(p.accounts.len(), 2, "duplicates collapse");
         p.add(SyncReq::All);
         assert!(p.covers_fully(1) && p.covers_fully(99));
     }

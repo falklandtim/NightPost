@@ -8,6 +8,7 @@ mod contacts;
 mod html_view;
 mod mail_view;
 mod icons;
+mod inbox_lane;
 mod logging;
 #[cfg(target_os = "macos")]
 mod mac_web;
