@@ -1,0 +1,186 @@
+# Search: from garbage to great
+
+A plan, written 2026-12-11. Nothing here is built yet.
+
+## Why search is bad today
+
+Found in the code and measured on Tim's Mac (counts and timings only, no mail read):
+
+1. **Most mail isn't there to search.** First sync takes the newest 300 messages per folder
+   (`engine::INITIAL_WINDOW`). The local database holds about 6,900 messages (6,250 distinct),
+   and Gmail's All Mail has 611 of them. Anything older isn't found, ever, and nothing says so.
+2. **Every word is a full scan.** `store/threads.rs` `search_filter` turns each word into
+   `LIKE '%word%'` over subject, sender and the whole body. One word took 0.65 s on a 284 MB
+   database. It gets slower as mail grows.
+3. **It runs on the UI thread, on every keystroke**, and `reload()` then runs the query again
+   for each Inbox tab's unread count. Typing stutters.
+4. **No ranking.** Results are newest first, however weak the match. "invoice" in a footer
+   ranks the same as "Invoice" in the subject.
+5. **Substring matching is wrong both ways.** "art" finds "start" and "party"; "colour" doesn't
+   find "colours" or "Colour"'s accented cousins; non-ASCII case doesn't fold.
+6. **Trash and Spam come back as results**, and Gmail's copies of one message show once per label.
+7. **Too little syntax.** No "quoted phrases", `-not`, `OR`, dates (`before:`, `after:`,
+   `older_than:`), `in:`/`label:`, `cc:`, `filename:`. To/Cc and attachment names aren't
+   searched by plain words.
+8. **Results don't say why they matched.** The list shows the usual snippet, not the hit.
+
+## How others do it
+
+| App | Approach | Worth taking |
+|---|---|---|
+| Gmail | Server-side index of everything; operator syntax | The syntax Tim already knows; `X-GM-RAW` lets IMAP clients use it |
+| Apple Mail | Local index (Spotlight), tokens as you type ("From: Anna", "Subject contains…"), Top Hits | Suggestion tokens, Top Hits |
+| Thunderbird | Gloda: SQLite FTS, faceted results (people, dates, attachments) | Facets with counts |
+| notmuch / mu | Xapian index of every message, tags, instant queries | Index everything locally; search is the main way to navigate |
+| Mailspring | SQLite FTS5 locally, IMAP `SEARCH` on the server when local is thin | Hybrid local + server |
+| Superhuman | Gmail's server search shown instantly, local cache for speed | Speed as the feature |
+| Fastmail | Server Xapian index, JMAP | Server index for old mail |
+| Shortwave, Canary | AI: natural-language questions, answers drawn from mail | Ask in plain words; but they send mail to a cloud model |
+
+The pattern: **a real full-text index locally, the server's index for what isn't local, and a UI
+that guides the query.** NightPost has none of the three yet.
+
+## The plan
+
+Each phase is its own change, with tests, and useful on its own. Phases 1 to 3 fix "garbage";
+4 and 5 make it great; 6 is the innovative part.
+
+### Phase 1: a proper local index (core)
+
+- An FTS5 table, `messages_fts`, over subject, sender, To/Cc, body text and attachment names.
+  The bundled SQLite we already ship has FTS5 compiled in (checked), so **no new dependency**.
+- Tokenizer `unicode61 remove_diacritics 2`: case and accents fold for every language.
+  A `prefix='2 3'` index makes search-as-you-type fast ("inv" finds "invoice").
+- Keep it in step with **triggers on `messages`**, not Rust code. Triggers live in the database,
+  so an older NightPost writing messages keeps the index right too (house rules, section 3).
+  `CREATE VIRTUAL TABLE IF NOT EXISTS` and `CREATE TRIGGER IF NOT EXISTS`; first launch fills it
+  on the worker thread. Older copies ignore the table, so nothing breaks for them.
+- Rank with `bm25()`, weighting subject and sender above body, blended with recency, so a strong
+  old match beats a weak new one but a fresh match wins a tie.
+- One row per message, not per folder copy (`message_id`). Leave out Trash and Spam unless the
+  query says `in:trash` or `in:spam`.
+- `snippet()` gives the matching words to show in the list, highlighted.
+- Test: a scaled-up demo database (say 100,000 synthetic messages) with timings for a set of
+  queries, so later changes can't make it slower unseen.
+
+### Phase 2: one query language, shared everywhere (core)
+
+A real parser in `nightpost-core` (`search/query.rs`), replacing `split_whitespace`:
+
+- Gmail's operators, so nothing new to learn: `from: to: cc: subject: "phrase" -word OR ( )
+  has:attachment filename:pdf is:unread/read/starred/pinned in:inbox/sent/trash label:
+  category: before: after: older_than:3m newer_than:2w larger:5M`.
+- Plain-English dates through the parser we already have for snooze (`snooze.rs`):
+  `after:"last spring"`, `before:monday`.
+- It produces a query tree, then **two outputs**: SQL for the local index, and the server's form
+  (Gmail `X-GM-RAW`, or IMAP `SEARCH` for others). Phase 4 needs both.
+- The app, the MCP `search` tool and the iPhone (through the FFI) all use it, so Dobby and Claude
+  get better search for free.
+- Bad input never errors: an unknown operator is searched as plain words. Unit tests for each
+  operator and for hostile input (unbalanced quotes, huge queries, emoji).
+
+### Phase 3: off the UI thread (app)
+
+- Search becomes a `worker::Cmd::Search { generation, query }`. The UI waits about 100 ms after
+  the last keystroke, sends the query, and shows results only from the latest generation.
+- Tab unread counts come from one grouped query, not one query per tab.
+- The list shows the matched snippet with the words highlighted.
+- iPhone: the same core call, so the phone gets it too.
+
+After phase 3, search over local mail should feel instant and find the right thing first.
+
+### Phase 4: all your mail, not just the newest 300 (engine)
+
+This is the biggest single fix, because today most of Tim's mail can't be found.
+
+- **Server search alongside local.** When a search runs, the worker also asks the server:
+  Gmail with `UID SEARCH X-GM-RAW "…"` on All Mail (the same syntax, Gmail's own index); others
+  with `UID SEARCH` built from the query tree. Hits we don't have locally are fetched slim
+  (headers and text, `slim_fetch`) and stored like any message, so they appear in results and
+  stay searchable. The list shows local results at once and adds a "From the server" section
+  as it arrives, with a "Searching older mail on Gmail…" line meanwhile.
+- **Offline backfill (optional, a preference).** A slow, low-priority job walks older mail and
+  stores headers and text, newest first, so search works on a plane. "Keep mail searchable
+  offline: 1 year / 5 years / all", with the disk space it uses. Text only, no attachments.
+  Must not slow the Inbox sync (see the sync-slowness notes).
+- `imap` 2.4.1's `uid_search` takes a raw string, so `X-GM-RAW` should pass through. Check that
+  first, against the demo server path and then by Tim on a real account (house rule 4).
+
+### Phase 5: a search box that helps (app)
+
+- **Suggestions as you type**, Apple-Mail style: "Anna Smith" (from contacts) becomes a `from:`
+  chip; "pdf" offers "Attachments named pdf"; "last week" offers a date chip. Chips can be
+  removed with Backspace like words.
+- **Top Hits** first (the best three by rank), then the rest by date.
+- **Facets** above the results with counts: people, accounts, folders, years, has attachment.
+  One click narrows.
+- **Recent searches** under the empty box.
+- **Saved searches as smart folders** in the sidebar ("Invoices", "From the accountant"),
+  synced to every machine through the NightPost Sync state (new record with `updated` and
+  `removed`, `#[serde(default)]`, as section 3 requires).
+- **Find in this conversation** (⌘F while reading): highlight and step through matches.
+
+### Phase 6: the innovative part
+
+Ideas beyond what most clients do, roughly in order of value for effort:
+
+1. **Plain-English search with no AI and no cloud.** Phase 2's parser plus contacts and dates
+   already understands "pdf from anna last spring" or "invoices from ACME over £500 this
+   year". Deterministic, private and instant. Show the query it understood as chips, so it's
+   never a black box.
+2. **Search that knows your relationships.** Rank people Tim writes back to above senders he
+   never answers; prefer conversations he took part in. We have Sent mail and reply links,
+   so this is local data.
+3. **Answer, not just a list.** "When is the Smith shoot?", "What's my Vodafone account
+   number?". Phase 4 finds the candidates; a pattern layer pulls out dates, amounts, tracking
+   numbers, codes and addresses from the top hits and shows them as a card above the results.
+   Local and deterministic first.
+4. **Semantic search on the device.** Find "the email about moving the deadline" when it says
+   "pushed back to Friday". Small local embedding model, vectors in SQLite. Real mail never
+   leaves the machine (house rule 3). Needs a new dependency (a Rust ML runtime and a model
+   file, both on Mac and Linux), so Tim's OK first, and only if phases 1 to 5 leave a real gap.
+5. **Ask through Claude.** Already possible via the MCP server: phase 2 makes its `search` tool
+   much stronger. Sending mail to a model is Tim's choice per use, never automatic.
+
+## Order and size
+
+| Phase | Where | Roughly | Fixes |
+|---|---|---|---|
+| 1 Index | core, store | 1–2 days | 2, 4, 5, 6, 8 |
+| 2 Query language | core | 1–2 days | 7 |
+| 3 Off the UI thread | app, worker, iPhone | 1 day | 3 |
+| 4 Server search, backfill | engine | 2–4 days | 1 |
+| 5 Search UI | app | 3–5 days | |
+| 6 Innovations | core, app | each its own task | |
+
+Phases 1–3 can ship together as "fast search". Phase 4 is the one Tim will notice most.
+
+## Decisions
+
+- **Offline: the last year, plus the server for anything older** (Tim, 2026-12-11). Phase 4's
+  backfill keeps 12 months of headers and text locally; older mail is found by asking the
+  server. No preference needed for now.
+- **Gmail syntax underneath, chips and plain English on top** (proposed). Tim rarely needs to
+  type the operators, because the search box writes them as chips; Claude and Dobby use the
+  syntax through MCP.
+- **Semantic search (phase 6.4): undecided.** If done, an optional download when Tim turns it on,
+  not part of the app (sizes in the phase 6 notes below).
+
+### Semantic search: sizes (approximate, confirm before choosing)
+
+| Model kind | Example | Download | Notes |
+|---|---|---|---|
+| Static embeddings | Model2Vec `potion-base-8M` | ~30 MB | Very fast, no neural runtime, plain Rust; weaker on subtle meaning |
+| Small transformer | `bge-small-en-v1.5`, quantised | ~35 MB, plus ~5–20 MB runtime | Better quality, English only, slower to index |
+| Multilingual | `multilingual-e5-small`, quantised | ~120 MB | For mail in several languages |
+
+The app is 32 MB today. Vectors for a year of mail add roughly 20–50 MB to the database.
+macOS has built-in embeddings (`NLEmbedding`) with nothing to download, but Linux doesn't, so
+using them would make the feature Mac-only.
+
+## Things not to break
+
+- The demo accounts need a demo path for server search (house rule 4).
+- The MCP `search` tool's existing syntax keeps working.
+- README, `docs/manual/reading.md`, `docs/manual/assistants.md` and `docs/architecture.md`
+  (new table, triggers, a worker command) change with each phase.
