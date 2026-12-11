@@ -90,6 +90,28 @@ impl Store {
         Ok(v)
     }
 
+    /// The folders holding a copy of any of these messages of `folder_id`
+    /// (matched by Message-ID), the folder itself included. On Gmail a
+    /// change to a message in All Mail can change every label it's in, and
+    /// this says which labels those are. Messages without a Message-ID are
+    /// left out: they would match each other.
+    pub fn folders_sharing(&self, folder_id: FolderId, uids: &[u32]) -> Result<HashSet<FolderId>> {
+        let mut found = HashSet::new();
+        // SQLite caps the number of terms in one statement.
+        for chunk in uids.chunks(500) {
+            let list = chunk.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            let mut st = self.conn.prepare(&format!(
+                "SELECT DISTINCT o.folder_id FROM messages m
+                 JOIN messages o ON o.account_id=m.account_id AND o.message_id=m.message_id
+                 WHERE m.folder_id=?1 AND m.message_id<>'' AND m.uid IN ({list})"
+            ))?;
+            for id in st.query_map([folder_id], |r| r.get(0))? {
+                found.insert(id?);
+            }
+        }
+        Ok(found)
+    }
+
     /// Forget messages the server no longer has in this folder.
     pub fn delete_uids(&self, folder_id: FolderId, uids: &[u32]) -> Result<()> {
         for u in uids {

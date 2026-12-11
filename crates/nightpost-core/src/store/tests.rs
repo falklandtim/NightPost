@@ -220,3 +220,22 @@ fn search_filters() {
     let r = s.threads(&MailboxView::Unified(FolderRole::Inbox), "from:nonexistent-zzz", 100).unwrap();
     assert!(r.is_empty());
 }
+
+/// A message's other copies are found by Message-ID: on Gmail these are
+/// the labels a change to it in All Mail may have touched.
+#[test]
+fn finds_the_folders_sharing_a_message() {
+    let s = tmp();
+    demo::seed(&s).unwrap();
+    let row = s.threads(&MailboxView::Unified(FolderRole::Inbox), "", 1).unwrap()[0].clone();
+    let have = s.thread_messages(row.account_id, &row.thread_key).unwrap()[0].clone();
+    let all = s.upsert_folder(have.account_id, "[Gmail]/All Mail", FolderRole::All).unwrap();
+    let label = s.upsert_folder(have.account_id, "Receipts", FolderRole::Other).unwrap();
+    let other = s.upsert_folder(have.account_id, "Travel", FolderRole::Other).unwrap();
+    assert!(s.copy_known_message(have.account_id, &have.message_id, all, 70, false, false).unwrap());
+    assert!(s.copy_known_message(have.account_id, &have.message_id, label, 3, false, false).unwrap());
+    let found = s.folders_sharing(all, &[70, 999]).unwrap();
+    assert!([all, label, have.folder_id].iter().all(|f| found.contains(f)), "{found:?}");
+    assert!(!found.contains(&other));
+    assert!(s.folders_sharing(all, &[999]).unwrap().is_empty());
+}

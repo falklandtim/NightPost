@@ -7,7 +7,7 @@ The mark beside each account's name in the sidebar shows its state: green when i
 **Sync activity** has the details. Open it by clicking the mark, or the "Synced …" line at the bottom of the sidebar, or press ⌘ Shift L, or choose **More (⋯) → Sync activity**. It shows:
 
 - each account's state, with **Sync now**, and **Sign in again…** when the server turned down your sign-in;
-- what happened, newest first: folders checked, new mail, push connecting and dropping, and errors. Each check says how long it took, for example "Checked 111 folders (100 unchanged, 11 just flags) · 0 new · 6.2 s". "Just flags" means only read, unread or starred changed in those folders, so NightPost fetched only those changes.
+- what happened, newest first: folders checked, new mail, push connecting and dropping, and errors. Each check says how long it took, for example "Checked 111 folders (100 unchanged, 11 just flags) · 0 new · 6.2 s". "Just flags" means only read, unread or starred changed in those folders, so NightPost fetched only those changes. On Gmail it can say "Checked 16 of 111 folders": the other labels had nothing that changed and were left until the half-hourly check of every label.
 
 You can show one account or only problems, **Copy** the lines to send to someone, or click **Show log file**.
 

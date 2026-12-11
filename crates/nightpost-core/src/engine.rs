@@ -172,7 +172,9 @@ pub fn sync_account(store: &Store, account: &Account, progress: impl FnMut(SyncP
 fn checked_note(t: &Tally, folders: usize, took: std::time::Duration) -> String {
     let flags = if t.flags_only > 0 { format!(", {} just flags", t.flags_only) } else { String::new() };
     let failed = if t.failed > 0 { format!(", {} couldn't be synced", t.failed) } else { String::new() };
-    format!("Checked {folders} folders ({} unchanged{flags}{failed}) · {} new · {:.1} s", t.unchanged, t.new, took.as_secs_f64())
+    // "16 of 111": the labels nothing said had changed weren't asked about.
+    let checked = if t.waiting > 0 { format!("{} of {folders}", folders.saturating_sub(t.waiting)) } else { folders.to_string() };
+    format!("Checked {checked} folders ({} unchanged{flags}{failed}) · {} new · {:.1} s", t.unchanged, t.new, took.as_secs_f64())
 }
 
 /// Sync several accounts side by side, each on its own thread, server
@@ -246,13 +248,70 @@ fn sync_all_folders(store: &Store, account: &Account, mut progress: impl FnMut(S
     folders.sort_by_key(|f| sync_plan::sync_rank(f.role));
     let condstore = session.capabilities().map(|c| c.has_str("CONDSTORE")).unwrap_or(false);
     let total = folders.len();
-    let tally = sync_folders(store, &mut session, account, &folders, condstore, || connect(account), &mut progress)?;
+    let tally = sync_folders_and_labels(store, &mut session, account, folders, condstore, &|| connect(account), &mut progress)?;
     let _ = session.logout();
     // Snoozes made, cancelled or due on other machines.
     if let Err(e) = crate::snooze_sync::sync_snoozes(store, account) {
         store.note(Some(account.id), Level::Warn, format!("Couldn't sync snoozes and tabs: {e:#}"));
     }
     Ok((tally, total))
+}
+
+/// Check an account's folders: first all but its plain Gmail labels, then
+/// only the labels that may have changed (`gmail_labels`), or every label
+/// when a sweep is due or there's no telling.
+fn sync_folders_and_labels<T: std::io::Read + std::io::Write>(
+    store: &Store,
+    session: &mut imap::Session<T>,
+    account: &Account,
+    folders: Vec<Folder>,
+    condstore: bool,
+    reconnect: &impl Fn() -> Result<imap::Session<T>>,
+    progress: &mut impl FnMut(SyncProgress),
+) -> Result<Tally> {
+    let total = folders.len();
+    let (labels, first): (Vec<Folder>, Vec<Folder>) = folders.into_iter().partition(|f| gmail_labels::waits_for_changes(account, f, condstore));
+    let now = sync_plan::now_secs();
+    let sweep = labels.is_empty() || gmail_labels::sweep_due(gmail_labels::last_sweep(store, account.id), now);
+    // The counters from the last sync, read before this one saves new ones.
+    let sources = if sweep { Vec::new() } else { gmail_labels::sources(store, &first)? };
+    // Progress counts every folder of the account, labels included.
+    let mut whole = |p: SyncProgress| match p {
+        SyncProgress::Folder { account_id, name, done, .. } => progress(SyncProgress::Folder { account_id, name, done, total }),
+        other => progress(other),
+    };
+    let mut tally = sync_folders(store, session, account, &first, condstore, reconnect, &mut whole)?;
+    if labels.is_empty() || tally.lost {
+        tally.failed += if tally.lost { labels.len() } else { 0 };
+        return Ok(tally);
+    }
+    let chosen: Vec<Folder> = if sweep {
+        labels
+    } else {
+        match gmail_labels::touched(store, session, &sources) {
+            Ok(touched) => {
+                let (chosen, waiting): (Vec<Folder>, Vec<Folder>) = labels.into_iter().partition(|f| touched.contains(&f.id));
+                tally.waiting = waiting.len();
+                chosen
+            }
+            Err(e) => {
+                log::info!("sync: checking every label of account {}: {e:#}", account.id);
+                labels
+            }
+        }
+    };
+    let all_labels = tally.waiting == 0;
+    // …and counts on from the folders already done.
+    let done = first.len();
+    let mut offset = |p: SyncProgress| match p {
+        SyncProgress::Folder { account_id, name, done: i, .. } => whole(SyncProgress::Folder { account_id, name, done: done + i, total }),
+        other => whole(other),
+    };
+    let rest = sync_folders(store, session, account, &chosen, condstore, reconnect, &mut offset)?;
+    if all_labels && !rest.lost {
+        gmail_labels::swept(store, account.id, now);
+    }
+    Ok(tally.and(rest))
 }
 
 /// What one account's check of its folders came to.
@@ -267,6 +326,25 @@ pub(crate) struct Tally {
     /// Folders where only flags changed, brought up to date with
     /// `CHANGEDSINCE` rather than a full check.
     pub(crate) flags_only: usize,
+    /// Gmail labels not asked about: nothing said they changed.
+    pub(crate) waiting: usize,
+    /// The connection was lost and couldn't be replaced, so the check
+    /// stopped there.
+    pub(crate) lost: bool,
+}
+
+impl Tally {
+    /// Two checks of one account, one after the other, as one.
+    fn and(self, then: Tally) -> Tally {
+        Tally {
+            new: self.new + then.new,
+            failed: self.failed + then.failed,
+            unchanged: self.unchanged + then.unchanged,
+            flags_only: self.flags_only + then.flags_only,
+            waiting: self.waiting + then.waiting,
+            lost: self.lost || then.lost,
+        }
+    }
 }
 
 /// Check each folder in turn, in the order given, doing only what the
@@ -307,6 +385,7 @@ fn sync_folders<T: std::io::Read + std::io::Write>(
         if !connected {
             // No way back to the server: say so once, not once per folder.
             tally.failed += total - i;
+            tally.lost = true;
             store.note(Some(account.id), Level::Warn, format!("Lost the connection; {} folders left for the next sync", total - i));
             break;
         }
@@ -446,6 +525,7 @@ fn reuse_known_mail<T: std::io::Read + std::io::Write>(store: &Store, session: &
 /// [`SlimFailed`] means that part went wrong and the connection can't be
 /// trusted: see [`sync_folder_slim_first`].
 fn sync_folder<T: std::io::Read + std::io::Write>(store: &Store, session: &mut imap::Session<T>, account: &Account, folder: &Folder, slim: bool) -> Result<usize> {
+    let started = std::time::Instant::now();
     let mbox = session.select(&folder.path)?;
     let validity = mbox.uid_validity.unwrap_or(0);
     if folder.uid_validity != 0 && folder.uid_validity != validity {
@@ -471,16 +551,31 @@ fn sync_folder<T: std::io::Read + std::io::Write>(store: &Store, session: &mut i
         }
     }
 
+    let checked = started.elapsed();
     let new = uids_to_fetch(&server, &known, folder.last_uid);
     let new = reuse_known_mail(store, session, account, folder, &new)?;
     let inserted = download_new(store, session, account, folder, &new, slim)?;
     if folder.role == FolderRole::Inbox {
+        let fetched = started.elapsed();
         if let Err(e) = sort_inbox(store, session, account, folder) {
             store.note(Some(account.id), Level::Warn, format!("Couldn't sort {} into tabs: {e:#}", folder.path));
         }
+        let sorted = started.elapsed();
         if let Err(e) = crate::snooze_sync::label_tabs(store, account) {
             store.note(Some(account.id), Level::Warn, format!("Couldn't label your tabs on Gmail: {e:#}"));
         }
+        // Where an Inbox sync's time goes, to see what's worth making quicker.
+        let s = |d: std::time::Duration| d.as_secs_f64();
+        let (all, labelled) = (started.elapsed(), started.elapsed() - sorted);
+        log::info!(
+            "sync: Inbox of account {}: {:.1} s (flags {:.1}, new mail {:.1}, tabs {:.1}, tab labels {:.1})",
+            account.id,
+            s(all),
+            s(checked),
+            s(fetched - checked),
+            s(sorted - fetched),
+            s(labelled)
+        );
     }
     let max_uid = server.iter().copied().max().unwrap_or(folder.last_uid);
     store.set_folder_sync_state(folder.id, validity, max_uid.max(folder.last_uid))?;
@@ -630,6 +725,14 @@ pub fn create_folder_in(store: &Store, account: &Account, parent: Option<&Folder
     let name = name.trim();
     if name.is_empty() {
         return Err(anyhow!("folder name is empty"));
+    }
+    // A top-level folder that's already here needs no server: look before
+    // signing in. Gmail's Inbox sync asks for each tab's label every time
+    // (`snooze_sync::label_tabs`), and a sign-in each cost about a second.
+    if parent.is_none() {
+        if let Some(f) = store.folders(account.id)?.into_iter().find(|f| f.path.eq_ignore_ascii_case(name)) {
+            return Ok(f.id);
+        }
     }
     let mut session = if account.demo { None } else { Some(connect(account)?) };
     let path = match parent {
@@ -1058,6 +1161,7 @@ fn demo_attachment(filename: &str) -> Vec<u8> {
 }
 
 mod actions;
+pub mod gmail_labels;
 pub(crate) use actions::imap_quote;
 use actions::{copies_by_folder, move_sources, uid_copy};
 pub use actions::{folder_for_role, move_plan, move_thread, move_thread_to, restore_thread, set_label, set_thread_starred, set_thread_unread, undo_move, user_message, ServerBusy};

@@ -438,7 +438,7 @@ fn only_changed_flags_are_fetched_when_only_the_counter_moved() {
 /// folders needed only their flags.
 #[test]
 fn the_activity_line_says_how_long_a_sync_took() {
-    let t = super::Tally { new: 2, failed: 1, unchanged: 100, flags_only: 9 };
+    let t = super::Tally { new: 2, failed: 1, unchanged: 100, flags_only: 9, ..Default::default() };
     let line = super::checked_note(&t, 111, std::time::Duration::from_millis(4_250));
     assert_eq!(line, "Checked 111 folders (100 unchanged, 9 just flags, 1 couldn't be synced) · 2 new · 4.2 s");
     let quiet = super::checked_note(&super::Tally { unchanged: 25, ..Default::default() }, 26, std::time::Duration::from_secs(3));
@@ -573,4 +573,114 @@ fn other_failures_keep_their_own_words() {
     let (r, note) = settle(Ok(3), Retried::Worked("System Error (Failure)".into()), "Gmail", "the move to Trash");
     assert_eq!(r.unwrap(), 3);
     assert_eq!(note.unwrap().1, "Gmail refused the move to Trash (System Error (Failure)); it worked on a second try");
+}
+
+/// A Gmail account with two labels and a message read in All Mail since
+/// the last sync: All Mail is checked, then only the label holding that
+/// message. The other label isn't asked about at all.
+fn gmail_with_labels(name: &str) -> (Store, std::path::PathBuf, Account, Vec<Folder>, FolderId, FolderId) {
+    let p = crate::test_db_path(name);
+    let store = Store::open(&p).unwrap();
+    crate::demo::seed(&store).unwrap();
+    let row = store.threads(&crate::models::MailboxView::Unified(FolderRole::Inbox), "", 1).unwrap()[0].clone();
+    let have = store.thread_messages(row.account_id, &row.thread_key).unwrap()[0].clone();
+    let mut account = store.accounts().unwrap().into_iter().find(|a| a.id == have.account_id).unwrap();
+    account.imap.host = "imap.gmail.com".into();
+    let all = store.upsert_folder(account.id, "[Gmail]/All Mail", FolderRole::All).unwrap();
+    let receipts = store.upsert_folder(account.id, "Receipts", FolderRole::Other).unwrap();
+    let quiet = store.upsert_folder(account.id, "Quiet", FolderRole::Other).unwrap();
+    assert!(store.copy_known_message(account.id, &have.message_id, all, 70, false, false).unwrap());
+    assert!(store.copy_known_message(account.id, &have.message_id, receipts, 3, false, false).unwrap());
+    let was = crate::sync_plan::FolderStatus { uid_validity: 1, uid_next: 100, messages: 1, unseen: 0, modseq: Some(500) };
+    for f in [all, receipts, quiet] {
+        store.set_folder_status(f, &was.key(), crate::sync_plan::now_secs() - 100).unwrap();
+    }
+    let folders: Vec<Folder> = store.folders(account.id).unwrap().into_iter().filter(|f| [all, receipts, quiet].contains(&f.id)).collect();
+    (store, p, account, folders, receipts, quiet)
+}
+
+#[test]
+fn only_gmail_labels_that_may_have_changed_are_checked() {
+    let (store, p, account, folders, _, _) = gmail_with_labels("labels-only-changed");
+    super::gmail_labels::swept(&store, account.id, crate::sync_plan::now_secs());
+    let replies = b"a1 OK logged in\r\n\
+        * STATUS \"[Gmail]/All Mail\" (UIDVALIDITY 1 UIDNEXT 100 MESSAGES 1 UNSEEN 0 HIGHESTMODSEQ 501)\r\na2 OK done\r\n\
+        * 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\na3 OK [READ-ONLY] done\r\n\
+        * 1 FETCH (UID 70 FLAGS (\\Seen) MODSEQ (501))\r\na4 OK fetched\r\n\
+        * 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\na5 OK [READ-ONLY] done\r\n\
+        * 1 FETCH (UID 70 MODSEQ (501))\r\na6 OK fetched\r\n\
+        * STATUS \"Receipts\" (UIDVALIDITY 1 UIDNEXT 100 MESSAGES 1 UNSEEN 0 HIGHESTMODSEQ 501)\r\na7 OK done\r\n\
+        * 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\na8 OK [READ-ONLY] done\r\n\
+        * 1 FETCH (UID 3 FLAGS (\\Seen) MODSEQ (501))\r\na9 OK fetched\r\n";
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut s = imap::Client::new(Script::new(replies, sent.clone())).login("u", "p").map_err(|e| e.0).unwrap();
+    let mut seen = Vec::new();
+    let tally = super::sync_folders_and_labels(&store, &mut s, &account, folders, true, &|| Err(anyhow!("no reconnecting in a test")), &mut |p| seen.push(p)).unwrap();
+    assert_eq!((tally.failed, tally.flags_only, tally.waiting, tally.lost), (0, 2, 1, false));
+    let sent = String::from_utf8(sent.borrow().clone()).unwrap();
+    assert!(sent.contains("a6 UID FETCH 1:* (UID) (CHANGEDSINCE 500)\r\n"), "{sent}");
+    assert!(sent.contains("a7 STATUS \"Receipts\""), "{sent}");
+    assert!(!sent.contains("Quiet"), "{sent}");
+    // Progress counts on from the folders before the labels.
+    let done: Vec<(usize, usize)> = seen.iter().filter_map(|p| match p { SyncProgress::Folder { done, total, .. } => Some((*done, *total)), _ => None }).collect();
+    assert_eq!(done, [(0, 3), (1, 3)]);
+    assert_eq!(super::checked_note(&tally, 3, std::time::Duration::from_secs(2)), "Checked 2 of 3 folders (0 unchanged, 2 just flags) · 0 new · 2.0 s");
+    let _ = std::fs::remove_file(&p);
+}
+
+/// The first sync after a launch, and every half hour after, asks about
+/// every label, and notes when it did.
+#[test]
+fn every_gmail_label_is_asked_about_in_a_sweep() {
+    let (store, p, account, folders, _, _) = gmail_with_labels("labels-sweep");
+    assert_eq!(super::gmail_labels::last_sweep(&store, account.id), None);
+    let replies = b"a1 OK logged in\r\n\
+        * STATUS \"[Gmail]/All Mail\" (UIDVALIDITY 1 UIDNEXT 100 MESSAGES 1 UNSEEN 0 HIGHESTMODSEQ 500)\r\na2 OK done\r\n\
+        * STATUS \"Quiet\" (UIDVALIDITY 1 UIDNEXT 100 MESSAGES 1 UNSEEN 0 HIGHESTMODSEQ 500)\r\na3 OK done\r\n\
+        * STATUS \"Receipts\" (UIDVALIDITY 1 UIDNEXT 100 MESSAGES 1 UNSEEN 0 HIGHESTMODSEQ 500)\r\na4 OK done\r\n";
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut s = imap::Client::new(Script::new(replies, sent.clone())).login("u", "p").map_err(|e| e.0).unwrap();
+    let tally = super::sync_folders_and_labels(&store, &mut s, &account, folders, true, &|| Err(anyhow!("no reconnecting in a test")), &mut |_| {}).unwrap();
+    assert_eq!((tally.unchanged, tally.waiting, tally.failed), (3, 0, 0));
+    let sent = String::from_utf8(sent.borrow().clone()).unwrap();
+    assert!(!sent.contains("CHANGEDSINCE"), "a sweep doesn't need to ask what changed: {sent}");
+    assert!(super::gmail_labels::last_sweep(&store, account.id).is_some());
+    let _ = std::fs::remove_file(&p);
+}
+
+/// When it can't tell which labels changed (here, no All Mail to ask),
+/// every label is checked, as before.
+#[test]
+fn every_gmail_label_is_checked_when_it_cant_tell() {
+    let (store, p, account, folders, _, _) = gmail_with_labels("labels-cant-tell-sync");
+    let labels: Vec<Folder> = folders.into_iter().filter(|f| f.role != FolderRole::All).collect();
+    super::gmail_labels::swept(&store, account.id, crate::sync_plan::now_secs());
+    let replies = b"a1 OK logged in\r\n\
+        * STATUS \"Quiet\" (UIDVALIDITY 1 UIDNEXT 100 MESSAGES 1 UNSEEN 0 HIGHESTMODSEQ 500)\r\na2 OK done\r\n\
+        * STATUS \"Receipts\" (UIDVALIDITY 1 UIDNEXT 100 MESSAGES 1 UNSEEN 0 HIGHESTMODSEQ 500)\r\na3 OK done\r\n";
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut s = imap::Client::new(Script::new(replies, sent.clone())).login("u", "p").map_err(|e| e.0).unwrap();
+    let tally = super::sync_folders_and_labels(&store, &mut s, &account, labels, true, &|| Err(anyhow!("no reconnecting in a test")), &mut |_| {}).unwrap();
+    assert_eq!((tally.unchanged, tally.waiting, tally.failed), (2, 0, 0));
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Asking for a folder that's already here doesn't sign in to the server.
+/// Gmail's Inbox sync asks for each tab's label every time
+/// (`snooze_sync::label_tabs`), and signing in for each one added a second
+/// or so per tab to every pushed Inbox sync.
+#[test]
+fn a_folder_already_here_is_found_without_signing_in() {
+    let store = Store::open(&crate::test_db_path("folder-here")).unwrap();
+    crate::demo::seed(&store).unwrap();
+    let mut account = store.accounts().unwrap().remove(0);
+    // Not a demo account, and a server that's never there: any attempt to
+    // connect fails at once (Google sign-in, so no keychain is read).
+    account.demo = false;
+    account.auth = Auth::Google;
+    account.imap.host = "127.0.0.1".into();
+    account.imap.port = 1;
+    let have = store.upsert_folder(account.id, "Promotions", FolderRole::Other).unwrap();
+    assert_eq!(create_folder_in(&store, &account, None, "promotions").unwrap(), have);
+    assert!(create_folder_in(&store, &account, None, "New label").is_err(), "a new one does need the server");
 }
