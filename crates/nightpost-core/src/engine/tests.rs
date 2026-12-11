@@ -362,8 +362,8 @@ fn compacts_uid_sets() {
 }
 
 /// A folder the server says hasn't changed is left alone: one STATUS
-/// question, no SELECT, no flags. A changed one is checked in full, and
-/// its status saved for next time.
+/// question, no SELECT, no flags. One where mail came or went is checked
+/// in full, and its status saved for next time.
 #[test]
 fn unchanged_folders_are_left_alone() {
     let p = std::env::temp_dir().join(format!("nightpost-unchanged-{}.db", std::process::id()));
@@ -380,17 +380,69 @@ fn unchanged_folders_are_left_alone() {
 
     let replies = b"a1 OK logged in\r\n\
         * STATUS \"Label A\" (UIDVALIDITY 1 UIDNEXT 5 MESSAGES 0 UNSEEN 0 HIGHESTMODSEQ 7)\r\na2 OK done\r\n\
-        * STATUS \"Label B\" (UIDVALIDITY 1 UIDNEXT 5 MESSAGES 0 UNSEEN 0 HIGHESTMODSEQ 7)\r\na3 OK done\r\n\
+        * STATUS \"Label B\" (UIDVALIDITY 1 UIDNEXT 6 MESSAGES 0 UNSEEN 0 HIGHESTMODSEQ 7)\r\na3 OK done\r\n\
         * 0 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\na4 OK [READ-WRITE] done\r\n";
     let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut s = imap::Client::new(Script::new(replies, sent.clone())).login("u", "p").map_err(|e| e.0).unwrap();
-    let (new, failed, unchanged) = sync_folders(&store, &mut s, &account, &folders, true, || Err(anyhow!("no reconnecting in a test")), &mut |_| {}).unwrap();
-    assert_eq!((new, failed, unchanged), (0, 0, 1));
+    let tally = sync_folders(&store, &mut s, &account, &folders, true, || Err(anyhow!("no reconnecting in a test")), &mut |_| {}).unwrap();
+    assert_eq!((tally.new, tally.failed, tally.unchanged), (0, 0, 1));
     let sent = String::from_utf8(sent.borrow().clone()).unwrap();
     assert!(!sent.contains("SELECT \"Label A\""), "{sent}");
     assert!(sent.contains("SELECT \"Label B\""), "{sent}");
-    assert_eq!(store.folder_status(moved).unwrap().map(|(k, _)| k), Some(status(7).key()), "saved for next time");
+    let after = crate::sync_plan::FolderStatus { uid_next: 6, ..status(7) };
+    assert_eq!(store.folder_status(moved).unwrap().map(|(k, _)| k), Some(after.key()), "saved for next time");
     let _ = std::fs::remove_file(&p);
+}
+
+/// When only the change counter moved (Gmail moves every label's counter
+/// at once), the folder is opened read-only and only the flags changed
+/// since the saved counter are fetched: no SELECT, no list of every UID,
+/// no flags for every message. The last full check's time is kept, so the
+/// daily full check still comes round.
+#[test]
+fn only_changed_flags_are_fetched_when_only_the_counter_moved() {
+    let p = std::env::temp_dir().join(format!("nightpost-flags-since-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    let store = Store::open(&p).unwrap();
+    crate::demo::seed(&store).unwrap();
+    let row = store.threads(&crate::models::MailboxView::Unified(FolderRole::Inbox), "", 1).unwrap()[0].clone();
+    let have = store.thread_messages(row.account_id, &row.thread_key).unwrap()[0].clone();
+    let account = store.accounts().unwrap().into_iter().find(|a| a.id == have.account_id).unwrap();
+    let label = store.upsert_folder(account.id, "Label C", FolderRole::Other).unwrap();
+    assert!(store.copy_known_message(account.id, &have.message_id, label, 4, false, false).unwrap());
+    let was = crate::sync_plan::FolderStatus { uid_validity: 1, uid_next: 5, messages: 1, unseen: 0, modseq: Some(6) };
+    let full_check_at = crate::sync_plan::now_secs() - 100;
+    store.set_folder_status(label, &was.key(), full_check_at).unwrap();
+    let folders: Vec<Folder> = store.folders(account.id).unwrap().into_iter().filter(|f| f.id == label).collect();
+
+    let replies = b"a1 OK logged in\r\n\
+        * STATUS \"Label C\" (UIDVALIDITY 1 UIDNEXT 5 MESSAGES 1 UNSEEN 1 HIGHESTMODSEQ 9)\r\na2 OK done\r\n\
+        * 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [HIGHESTMODSEQ 9] ok\r\na3 OK [READ-ONLY] done\r\n\
+        * 1 FETCH (UID 4 FLAGS (\\Flagged) MODSEQ (8))\r\na4 OK fetched\r\n";
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut s = imap::Client::new(Script::new(replies, sent.clone())).login("u", "p").map_err(|e| e.0).unwrap();
+    let tally = sync_folders(&store, &mut s, &account, &folders, true, || Err(anyhow!("no reconnecting in a test")), &mut |_| {}).unwrap();
+    assert_eq!((tally.failed, tally.unchanged, tally.flags_only), (0, 0, 1));
+    let sent = String::from_utf8(sent.borrow().clone()).unwrap();
+    assert!(sent.contains("a3 EXAMINE \"Label C\"\r\n"), "{sent}");
+    assert!(sent.contains("a4 UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE 6)\r\n"), "{sent}");
+    assert!(!sent.contains("SELECT") && !sent.contains("SEARCH"), "{sent}");
+    let copy = store.thread_copies(account.id, &have.thread_key).unwrap().into_iter().find(|m| m.folder_id == label).unwrap();
+    assert_eq!((copy.unread, copy.starred), (true, true), "flags from the server");
+    let now = crate::sync_plan::FolderStatus { unseen: 1, modseq: Some(9), ..was };
+    assert_eq!(store.folder_status(label).unwrap(), Some((now.key(), full_check_at)));
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Sync activity says how long each account's sync took, and how many
+/// folders needed only their flags.
+#[test]
+fn the_activity_line_says_how_long_a_sync_took() {
+    let t = super::Tally { new: 2, failed: 1, unchanged: 100, flags_only: 9 };
+    let line = super::checked_note(&t, 111, std::time::Duration::from_millis(4_250));
+    assert_eq!(line, "Checked 111 folders (100 unchanged, 9 just flags, 1 couldn't be synced) · 2 new · 4.2 s");
+    let quiet = super::checked_note(&super::Tally { unchanged: 25, ..Default::default() }, 26, std::time::Duration::from_secs(3));
+    assert_eq!(quiet, "Checked 26 folders (25 unchanged) · 0 new · 3.0 s");
 }
 
 /// Every account gets its own sync and its own answer, in order (the demo

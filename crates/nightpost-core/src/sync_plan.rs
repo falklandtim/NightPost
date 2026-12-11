@@ -12,6 +12,14 @@
 //! [`RECHECK_SECS`]. Every folder is checked in full once a day
 //! ([`RECHECK_CONDSTORE_SECS`]) anyway, in case this copy went astray: a
 //! change made here that never reached the server moves no counter.
+//!
+//! When only the counter moved (no mail came or went: the same UIDNEXT and
+//! the same count) only flags changed, so [`Check::FlagsSince`] asks for
+//! just the messages changed since the saved counter (CONDSTORE
+//! `CHANGEDSINCE`) rather than every flag. This matters most on Gmail,
+//! where one change anywhere moves the counter of every label at once: a
+//! single archive made all 111 folders of an account look changed, and the
+//! full check of them all took about four minutes of each five.
 
 use crate::models::FolderRole;
 use anyhow::{Context, Result};
@@ -84,15 +92,52 @@ impl FolderStatus {
         let m = self.modseq.map(|m| m.to_string()).unwrap_or_default();
         format!("v{} n{} m{} u{} h{m}", self.uid_validity, self.uid_next, self.messages, self.unseen)
     }
+
+    /// Read back a saved [`key`](Self::key). `None` for anything else,
+    /// which the caller treats as "check in full".
+    pub fn from_key(key: &str) -> Option<Self> {
+        let mut parts = key.split(' ');
+        let mut field = |prefix: char| parts.next().and_then(|p| p.strip_prefix(prefix));
+        let (v, n, m, u, h) = (field('v')?, field('n')?, field('m')?, field('u')?, field('h')?);
+        let modseq = if h.is_empty() { None } else { Some(h.parse().ok()?) };
+        Some(Self { uid_validity: v.parse().ok()?, uid_next: n.parse().ok()?, messages: m.parse().ok()?, unseen: u.parse().ok()?, modseq })
+    }
 }
 
-/// Whether a folder can be left alone: it has been synced before, the
-/// server's status is what it was after that sync, and the last full
-/// check was recent enough (a day with CONDSTORE, an hour without).
-pub fn unchanged(saved: Option<&(String, i64)>, now: &FolderStatus, now_secs: i64) -> bool {
-    let Some((key, checked_at)) = saved else { return false };
+/// What a folder needs this sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// Nothing changed: leave it alone.
+    Skip,
+    /// No mail came or went, only flags changed: fetch the flags of the
+    /// messages changed since this counter (CONDSTORE `CHANGEDSINCE`).
+    FlagsSince(u64),
+    /// Check every message.
+    Full,
+}
+
+/// What a folder needs, from its saved status (key, time of the last full
+/// check) and what the server says now. A folder is checked in full if it
+/// was never synced, if anything but flags may have changed, or if its last
+/// full check is too old (a day with CONDSTORE, an hour without).
+pub fn check(saved: Option<&(String, i64)>, now: &FolderStatus, now_secs: i64) -> Check {
+    let Some((key, checked_at)) = saved else { return Check::Full };
     let limit = if now.modseq.is_some() { RECHECK_CONDSTORE_SECS } else { RECHECK_SECS };
-    *key == now.key() && now_secs - checked_at < limit
+    if now_secs - checked_at >= limit {
+        return Check::Full;
+    }
+    if *key == now.key() {
+        return Check::Skip;
+    }
+    let Some(was) = FolderStatus::from_key(key) else { return Check::Full };
+    // Same UIDNEXT: nothing arrived. Same count as well: so nothing left
+    // either. A counter that went backwards means the server lost track,
+    // and only a full check is safe.
+    let only_flags = was.uid_validity == now.uid_validity && was.uid_next == now.uid_next && was.messages == now.messages;
+    match (was.modseq, now.modseq) {
+        (Some(before), Some(after)) if only_flags && after > before => Check::FlagsSince(before),
+        _ => Check::Full,
+    }
 }
 
 /// Ask the server for a folder's status, without opening it.
@@ -102,7 +147,7 @@ pub fn folder_status<T: std::io::Read + std::io::Write>(session: &mut imap::Sess
     Ok(FolderStatus::parse(&reply))
 }
 
-/// Seconds since 1970, for [`unchanged`].
+/// Seconds since 1970, for [`check`].
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -145,23 +190,55 @@ mod tests {
         let s = FolderStatus { uid_validity: 1, uid_next: 10, messages: 9, unseen: 2, modseq: Some(500) };
         let saved = (s.key(), 1_000);
         // Never synced: check it.
-        assert!(!unchanged(None, &s, 1_000));
+        assert_eq!(check(None, &s, 1_000), Check::Full);
         // Same counter, within the day.
-        assert!(unchanged(Some(&saved), &s, 1_000 + RECHECK_CONDSTORE_SECS - 1));
+        assert_eq!(check(Some(&saved), &s, 1_000 + RECHECK_CONDSTORE_SECS - 1), Check::Skip);
         // A day on, a full check all the same.
-        assert!(!unchanged(Some(&saved), &s, 1_000 + RECHECK_CONDSTORE_SECS));
-        // A flag changed: only the counter moved.
-        assert!(!unchanged(Some(&saved), &FolderStatus { modseq: Some(501), ..s.clone() }, 1_000));
+        assert_eq!(check(Some(&saved), &s, 1_000 + RECHECK_CONDSTORE_SECS), Check::Full);
         // New mail.
-        assert!(!unchanged(Some(&saved), &FolderStatus { uid_next: 11, messages: 10, ..s.clone() }, 1_000));
+        assert_eq!(check(Some(&saved), &FolderStatus { uid_next: 11, messages: 10, modseq: Some(501), ..s.clone() }, 1_000), Check::Full);
+    }
+
+    /// Gmail moves every label's counter when anything changes anywhere,
+    /// so most "changed" folders have only had flags change, or nothing.
+    #[test]
+    fn a_moved_counter_alone_means_only_flags_changed() {
+        let s = FolderStatus { uid_validity: 1, uid_next: 10, messages: 9, unseen: 2, modseq: Some(500) };
+        let saved = (s.key(), 1_000);
+        // Read here, read elsewhere: the unseen count may move too.
+        assert_eq!(check(Some(&saved), &FolderStatus { modseq: Some(501), unseen: 1, ..s.clone() }, 1_000), Check::FlagsSince(500));
+        // One left: the count went down, so find out which.
+        assert_eq!(check(Some(&saved), &FolderStatus { modseq: Some(501), messages: 8, ..s.clone() }, 1_000), Check::Full);
+        // One came and one went: the count is the same, but UIDNEXT moved.
+        assert_eq!(check(Some(&saved), &FolderStatus { modseq: Some(501), uid_next: 11, ..s.clone() }, 1_000), Check::Full);
+        // The folder was rebuilt.
+        assert_eq!(check(Some(&saved), &FolderStatus { modseq: Some(501), uid_validity: 2, ..s.clone() }, 1_000), Check::Full);
+        // The counter went backwards: the server lost track.
+        assert_eq!(check(Some(&saved), &FolderStatus { modseq: Some(499), ..s.clone() }, 1_000), Check::Full);
+        // A day on, a full check all the same.
+        assert_eq!(check(Some(&saved), &FolderStatus { modseq: Some(501), ..s.clone() }, 1_000 + RECHECK_CONDSTORE_SECS), Check::Full);
+        // A saved key we can't read.
+        assert_eq!(check(Some(&("garbage".into(), 1_000)), &s, 1_000), Check::Full);
+    }
+
+    #[test]
+    fn saved_keys_read_back() {
+        let s = FolderStatus { uid_validity: 7, uid_next: 10, messages: 9, unseen: 2, modseq: Some(500) };
+        assert_eq!(FolderStatus::from_key(&s.key()), Some(s.clone()));
+        let plain = FolderStatus { modseq: None, ..s };
+        assert_eq!(FolderStatus::from_key(&plain.key()), Some(plain));
+        assert_eq!(FolderStatus::from_key("v1 n2 m3"), None);
+        assert_eq!(FolderStatus::from_key("v1 n2 m3 u4 hx"), None);
     }
 
     #[test]
     fn without_condstore_it_is_checked_in_full_now_and_then() {
         let s = FolderStatus { uid_validity: 1, uid_next: 10, messages: 9, unseen: 2, modseq: None };
         let saved = (s.key(), 1_000);
-        assert!(unchanged(Some(&saved), &s, 1_000 + RECHECK_SECS - 1));
-        assert!(!unchanged(Some(&saved), &s, 1_000 + RECHECK_SECS));
+        assert_eq!(check(Some(&saved), &s, 1_000 + RECHECK_SECS - 1), Check::Skip);
+        assert_eq!(check(Some(&saved), &s, 1_000 + RECHECK_SECS), Check::Full);
+        // Without a counter, a changed count is all we have: check in full.
+        assert_eq!(check(Some(&saved), &FolderStatus { unseen: 1, ..s.clone() }, 1_000), Check::Full);
     }
 
     #[test]

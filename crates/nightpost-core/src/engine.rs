@@ -155,16 +155,24 @@ pub fn sync_account(store: &Store, account: &Account, progress: impl FnMut(SyncP
     if account.demo {
         return Ok(0);
     }
+    let started = std::time::Instant::now();
     let r = sync_all_folders(store, account, progress);
     match &r {
-        Ok((n, folders, failed, unchanged)) => {
+        Ok((tally, folders)) => {
             store.sync_ok(account.id);
-            let ok = if *failed > 0 { format!(", {failed} couldn't be synced") } else { String::new() };
-            store.note(Some(account.id), Level::Info, format!("Checked {folders} folders ({unchanged} unchanged{ok}) · {n} new"));
+            store.note(Some(account.id), Level::Info, checked_note(tally, *folders, started.elapsed()));
         }
         Err(e) => store.sync_failed(account.id, &format!("{e:#}")),
     }
-    r.map(|(n, ..)| n)
+    r.map(|(tally, _)| tally.new)
+}
+
+/// The activity line for one account's sync: what was checked, and how
+/// long it took, so a slow sync shows in Sync activity and the log.
+fn checked_note(t: &Tally, folders: usize, took: std::time::Duration) -> String {
+    let flags = if t.flags_only > 0 { format!(", {} just flags", t.flags_only) } else { String::new() };
+    let failed = if t.failed > 0 { format!(", {} couldn't be synced", t.failed) } else { String::new() };
+    format!("Checked {folders} folders ({} unchanged{flags}{failed}) · {} new · {:.1} s", t.unchanged, t.new, took.as_secs_f64())
 }
 
 /// Sync several accounts side by side, each on its own thread, server
@@ -197,9 +205,9 @@ pub fn sync_accounts(store: &Store, accounts: Vec<Account>, progress: impl Fn(Sy
     })
 }
 
-/// The work of `sync_account`: (new messages, folders checked, folders
-/// that failed, folders left alone because nothing changed).
-fn sync_all_folders(store: &Store, account: &Account, mut progress: impl FnMut(SyncProgress)) -> Result<(usize, usize, usize, usize)> {
+/// The work of `sync_account`: what the check came to, and how many
+/// folders there were.
+fn sync_all_folders(store: &Store, account: &Account, mut progress: impl FnMut(SyncProgress)) -> Result<(Tally, usize)> {
     let mut session = connect(account)?;
     let names = session.list(Some(""), Some("*"))?;
     let mut found = Vec::new();
@@ -238,18 +246,32 @@ fn sync_all_folders(store: &Store, account: &Account, mut progress: impl FnMut(S
     folders.sort_by_key(|f| sync_plan::sync_rank(f.role));
     let condstore = session.capabilities().map(|c| c.has_str("CONDSTORE")).unwrap_or(false);
     let total = folders.len();
-    let (new_total, failed, unchanged) = sync_folders(store, &mut session, account, &folders, condstore, || connect(account), &mut progress)?;
+    let tally = sync_folders(store, &mut session, account, &folders, condstore, || connect(account), &mut progress)?;
     let _ = session.logout();
     // Snoozes made, cancelled or due on other machines.
     if let Err(e) = crate::snooze_sync::sync_snoozes(store, account) {
         store.note(Some(account.id), Level::Warn, format!("Couldn't sync snoozes and tabs: {e:#}"));
     }
-    Ok((new_total, total, failed, unchanged))
+    Ok((tally, total))
 }
 
-/// Check each folder in turn, in the order given: leave it alone if the
-/// server says nothing changed (`sync_plan`), otherwise sync it in full.
-/// Returns (new messages, folders that failed, folders left alone).
+/// What one account's check of its folders came to.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tally {
+    /// New emails saved.
+    pub(crate) new: usize,
+    /// Folders that couldn't be synced.
+    pub(crate) failed: usize,
+    /// Folders left alone: the server said nothing changed.
+    pub(crate) unchanged: usize,
+    /// Folders where only flags changed, brought up to date with
+    /// `CHANGEDSINCE` rather than a full check.
+    pub(crate) flags_only: usize,
+}
+
+/// Check each folder in turn, in the order given, doing only what the
+/// server's status says it needs (`sync_plan::check`): nothing, the flags
+/// changed since last time, or a full check.
 fn sync_folders<T: std::io::Read + std::io::Write>(
     store: &Store,
     session: &mut imap::Session<T>,
@@ -258,11 +280,9 @@ fn sync_folders<T: std::io::Read + std::io::Write>(
     condstore: bool,
     reconnect: impl Fn() -> Result<imap::Session<T>>,
     progress: &mut impl FnMut(SyncProgress),
-) -> Result<(usize, usize, usize)> {
+) -> Result<Tally> {
     let total = folders.len();
-    let mut new_total = 0;
-    let mut failed = 0;
-    let mut unchanged = 0;
+    let mut tally = Tally::default();
     for (i, f) in folders.iter().enumerate() {
         progress(SyncProgress::Folder { account_id: account.id, name: f.name.clone(), done: i, total });
         // One STATUS question instead of a full check, for every folder
@@ -270,38 +290,69 @@ fn sync_folders<T: std::io::Read + std::io::Write>(
         // are sorted as it syncs). A failed question just means a full check.
         let status = if f.role == FolderRole::Inbox { None } else { sync_plan::folder_status(session, &f.path, condstore).ok().flatten() };
         let now = sync_plan::now_secs();
-        if let Some(st) = &status {
-            if sync_plan::unchanged(store.folder_status(f.id)?.as_ref(), st, now) {
-                unchanged += 1;
-                continue;
-            }
+        let saved = store.folder_status(f.id)?;
+        let check = match &status {
+            Some(st) => sync_plan::check(saved.as_ref(), st, now),
+            None => sync_plan::Check::Full,
+        };
+        if check == sync_plan::Check::Skip {
+            tally.unchanged += 1;
+            continue;
         }
-        let (result, connected) = retry_on_new_connection(session, |s| sync_folder_slim_first(store, s, account, f, &reconnect), |s| s.noop().is_ok(), &reconnect);
+        let attempt = |s: &mut imap::Session<T>| match check {
+            sync_plan::Check::FlagsSince(modseq) => sync_flags_since(store, s, f, modseq).map(|()| 0),
+            _ => sync_folder_slim_first(store, s, account, f, &reconnect),
+        };
+        let (result, connected) = retry_on_new_connection(session, attempt, |s| s.noop().is_ok(), &reconnect);
         if !connected {
             // No way back to the server: say so once, not once per folder.
-            failed += total - i;
+            tally.failed += total - i;
             store.note(Some(account.id), Level::Warn, format!("Lost the connection; {} folders left for the next sync", total - i));
             break;
         }
         match result {
             Ok(n) => {
-                new_total += n;
+                tally.new += n;
                 // The status from before the check: anything that changed
-                // during it shows as a change next time.
+                // during it shows as a change next time. A flags-only check
+                // keeps the time of the last full one, so the daily full
+                // check still comes round.
                 if let Some(st) = &status {
-                    store.set_folder_status(f.id, &st.key(), now)?;
+                    let checked_at = match (check, &saved) {
+                        (sync_plan::Check::FlagsSince(_), Some((_, at))) => *at,
+                        _ => now,
+                    };
+                    store.set_folder_status(f.id, &st.key(), checked_at)?;
+                }
+                if matches!(check, sync_plan::Check::FlagsSince(_)) {
+                    tally.flags_only += 1;
                 }
                 if n > 0 {
                     progress(SyncProgress::NewMessages { account_id: account.id, count: n });
                 }
             }
             Err(e) => {
-                failed += 1;
+                tally.failed += 1;
                 store.note(Some(account.id), Level::Warn, format!("Couldn't sync {}: {e:#}", f.path));
             }
         }
     }
-    Ok((new_total, failed, unchanged))
+    Ok(tally)
+}
+
+/// Bring a folder's flags up to date when no mail came or went: ask only
+/// for the messages whose flags changed since `modseq` (CONDSTORE
+/// `CHANGEDSINCE`, RFC 7162), not for every flag in the folder. Opened
+/// read-only (EXAMINE), since nothing here changes the folder.
+fn sync_flags_since<T: std::io::Read + std::io::Write>(store: &Store, session: &mut imap::Session<T>, folder: &Folder, modseq: u64) -> Result<()> {
+    session.examine(&folder.path)?;
+    for fetch in session.uid_fetch("1:*", format!("(UID FLAGS) (CHANGEDSINCE {modseq})"))?.iter() {
+        if let Some(uid) = fetch.uid {
+            let (unread, starred) = flags(fetch.flags());
+            store.set_flags_by_uid(folder.id, uid, unread, starred)?;
+        }
+    }
+    Ok(())
 }
 
 /// Each folder's role. The server's SPECIAL-USE flags win: once it marks
