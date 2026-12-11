@@ -1,6 +1,6 @@
 # Search: from garbage to great
 
-A plan, written 2026-12-11. Phases 1 and 2 are built (2026-12-11, see their notes); the rest is not.
+A plan, written 2026-12-11. Phases 1 to 3 are built (2026-12-11, see their notes); the rest is not.
 
 ## Why search is bad today
 
@@ -137,6 +137,26 @@ plan above:
 - iPhone: the same core call, so the phone gets it too.
 
 After phase 3, search over local mail should feel instant and find the right thing first.
+
+**Built, 2026-12-11** (`searcher.rs`, `app/search.rs`, `Store::unread_by_tab`). How it differs
+from the plan above:
+
+- **Its own thread, not a `worker::Cmd`.** The worker's commands share threads with server work,
+  and a sync can keep a server busy for seconds; a search shouldn't wait behind that. The
+  `search` thread has its own database handle, skips searches queued behind a newer one, and the
+  app drops any answer that isn't for the newest search (clearing the search cancels too).
+- Only searches moved off the UI thread. Unsearched lists still load on it: they use the
+  folder and date indexes and take a few milliseconds.
+- While a search is out, the list keeps its last rows; an empty list says "Searching…".
+- **Tab counts**: one grouped query (`unread_by_tab`), used by the app, the MCP `list_tabs` tool
+  and the iPhone, in place of a search per tab. (Tabs only show when not searching, so this was
+  per reload, not per keystroke.)
+- **Highlighting**: `snippet()` marks the words; the core turns the marks into byte ranges on
+  `ThreadSummary::snippet_hits`, read safely through `snippet_parts()`. The desktop draws them on
+  a wash of the accent; the iPhone gets `ThreadRow::snippet_parts` through the FFI and shows them
+  in bold. Subjects aren't highlighted yet.
+- **iPhone**: it already searched off the main thread; it now also searches as you type (150 ms
+  after a pause, via `.task(id:)`), not only on pressing Search.
 
 ### Phase 4: all your mail, not just the newest 300 (engine)
 

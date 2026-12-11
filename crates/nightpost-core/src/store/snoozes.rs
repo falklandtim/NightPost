@@ -73,6 +73,7 @@ impl Store {
                     pinned,
                     woken: None,
                     category,
+                    snippet_hits: Vec::new(),
                 },
                 from_ts(until),
             ));

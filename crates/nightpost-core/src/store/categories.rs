@@ -27,6 +27,30 @@ impl Store {
         Ok(self.conn.query_row(&sql, params![account_id, thread_key], |r| r.get(0))?)
     }
 
+    /// How many unread conversations each inbox tab has in `view`, by
+    /// category number, in one query (it was one search per tab). Tabs
+    /// with none are left out; snoozed conversations don't count, as in
+    /// [`Store::threads`]. The All tab's count is the sum.
+    pub fn unread_by_tab(&self, view: &MailboxView) -> Result<HashMap<u8, i64>> {
+        let mut filter = String::new();
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        Self::view_filter(view, &mut filter, &mut args);
+        args.push(Box::new(Utc::now().timestamp()));
+        // The category is worked out once per conversation, not per message.
+        let sql = format!(
+            "SELECT {} AS cat, COUNT(*) FROM (
+                SELECT DISTINCT m.account_id, m.thread_key FROM messages m JOIN folders f ON f.id = m.folder_id
+                WHERE m.unread = 1 {filter}
+                  AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.account_id = m.account_id AND s.thread_key = m.thread_key AND s.until > ?)
+             ) m GROUP BY cat",
+            Self::THREAD_CATEGORY
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+        let rows = st.query_map(params.as_slice(), |r| Ok((r.get::<_, u8>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// UIDs in a folder not sorted into a category yet.
     pub fn unsorted_uids(&self, folder_id: FolderId) -> Result<Vec<u32>> {
         let mut st = self.conn.prepare("SELECT uid FROM messages WHERE folder_id=?1 AND category IS NULL")?;

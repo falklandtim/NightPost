@@ -72,10 +72,10 @@ impl Mail {
     pub fn inbox_tabs(&self, folder_id: Option<i64>) -> Result<Vec<InboxTab>> {
         let store = self.store()?;
         let view = folder_id.map_or(MailboxView::Unified(FolderRole::Inbox), MailboxView::Folder);
-        let unread = |q: &str| -> Result<i64> { Ok(store.threads(&view, q, 500)?.len().try_into().unwrap_or(i64::MAX)) };
-        let mut out = vec![InboxTab { category: None, name: "All".into(), own: false, unread: unread("is:unread")? }];
+        let counts = store.unread_by_tab(&view)?;
+        let mut out = vec![InboxTab { category: None, name: "All".into(), own: false, unread: counts.values().sum() }];
         for (c, name) in tab_names(&store)? {
-            out.push(InboxTab { category: Some(c), name, own: category::is_tab(c), unread: unread(&format!("is:unread category:{c}"))? });
+            out.push(InboxTab { category: Some(c), name, own: category::is_tab(c), unread: counts.get(&c).copied().unwrap_or(0) });
         }
         Ok(out)
     }

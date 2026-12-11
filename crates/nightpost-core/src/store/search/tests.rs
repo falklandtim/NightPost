@@ -274,6 +274,47 @@ fn folders_and_labels_by_any_copy() {
     assert_eq!(subjects(&s, "in:anywhere lemur").len(), 3);
 }
 
+/// The preview marks where the matched words are, for highlighting; an
+/// email holding the marker characters itself can't break that.
+#[test]
+fn the_preview_marks_the_matched_words() {
+    let s = tmp();
+    let f = folder(&s, "Tests", FolderRole::Other);
+    mail(&s, f, 1, "Zoo", "Feeding  the\n\nwombats and the wombat pups at noon.", 1);
+    let row = s.threads(&MailboxView::Everything, "wombat", 1).unwrap().remove(0);
+    let marked: Vec<&str> = row.snippet_parts().into_iter().filter(|(_, hit)| *hit).map(|(w, _)| w).collect();
+    assert_eq!(marked, ["wombats", "wombat"]);
+    assert_eq!(row.snippet_parts().into_iter().map(|(w, _)| w).collect::<String>(), row.snippet);
+    assert!(row.snippet.contains("Feeding the wombats"), "{}", row.snippet);
+    mail(&s, f, 2, "Odd", "stray \u{2} end \u{1}start and a quoll \u{1}\u{1} here", 1);
+    let row = s.threads(&MailboxView::Everything, "quoll", 1).unwrap().remove(0);
+    assert!(row.snippet_parts().iter().any(|(w, hit)| *hit && w.contains("quoll")), "{:?}", row.snippet_parts());
+    // Ranges that don't fit the text are skipped, not a panic.
+    let mut bad = row.clone();
+    bad.snippet = "héllo".into();
+    bad.snippet_hits = vec![2..3, std::ops::Range { start: 4, end: 1 }, 0..99, 1..3];
+    assert_eq!(bad.snippet_parts().into_iter().map(|(w, _)| w).collect::<String>(), "héllo");
+}
+
+/// Each tab's unread count in one query is what searching each tab
+/// found, and snoozed conversations don't count.
+#[test]
+fn unread_by_tab_matches_each_tabs_search() {
+    let s = tmp();
+    let inbox = MailboxView::Unified(FolderRole::Inbox);
+    let counts = s.unread_by_tab(&inbox).unwrap();
+    for c in crate::category::ALL {
+        let searched = s.threads(&inbox, &format!("is:unread category:{c}"), 500).unwrap().len() as i64;
+        assert_eq!(counts.get(&c).copied().unwrap_or(0), searched, "tab {c}");
+    }
+    let all = s.threads(&inbox, "is:unread", 500).unwrap();
+    assert_eq!(counts.values().sum::<i64>(), all.len() as i64);
+    assert!(!all.is_empty(), "the demo inbox has unread mail");
+    let t = &all[0];
+    s.snooze(t.account_id, &t.thread_key, Utc::now() + chrono::Duration::days(1)).unwrap();
+    assert_eq!(s.unread_by_tab(&inbox).unwrap().values().sum::<i64>(), all.len() as i64 - 1);
+}
+
 /// Timings over many messages, so a later change can't make search
 /// slower unseen: each query took 100 ms or less on Tim's MacBook Pro
 /// (2026-12-11), and must stay under 400 ms. Slow to set up, so run by hand:

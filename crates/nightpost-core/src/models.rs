@@ -444,9 +444,37 @@ pub struct ThreadSummary {
     pub woken: Option<DateTime<Utc>>,
     /// Inbox category of the conversation ([`crate::category`]).
     pub category: u8,
+    /// Where `snippet` shows the words a search matched, as byte ranges
+    /// into it, in order. Empty outside a search. Use
+    /// [`ThreadSummary::snippet_parts`] rather than slicing by hand.
+    pub snippet_hits: Vec<std::ops::Range<usize>>,
 }
 
 impl ThreadSummary {
+    /// The snippet in pieces, each marked `true` if it's a word the
+    /// search matched, for drawing those highlighted. A range that's out
+    /// of order or not on a character boundary is skipped, so a bad one
+    /// can only lose a highlight, never panic.
+    pub fn snippet_parts(&self) -> Vec<(&str, bool)> {
+        let mut parts = Vec::new();
+        let mut at = 0;
+        for hit in &self.snippet_hits {
+            if hit.start < at || hit.start >= hit.end {
+                continue;
+            }
+            let (Some(before), Some(word)) = (self.snippet.get(at..hit.start), self.snippet.get(hit.clone())) else { continue };
+            if !before.is_empty() {
+                parts.push((before, false));
+            }
+            parts.push((word, true));
+            at = hit.end;
+        }
+        if let Some(rest) = self.snippet.get(at..).filter(|r| !r.is_empty()) {
+            parts.push((rest, false));
+        }
+        parts
+    }
+
     /// The date the list sorts and shows it by: a thread back from snooze
     /// counts as arriving when it woke.
     pub fn list_date(&self) -> DateTime<Utc> {

@@ -119,9 +119,7 @@ impl NightPostApp {
                             self.focus_search = false;
                         }
                         if r.changed() {
-                            self.selected = None;
-                            self.open = None;
-                            self.reload();
+                            self.search_edited(ui.ctx());
                         }
                     });
                 });

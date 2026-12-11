@@ -41,6 +41,7 @@ mod list;
 #[cfg(target_os = "linux")]
 mod momentum;
 mod reader;
+mod search;
 mod sheets;
 mod sidebar;
 mod swipe;
@@ -335,6 +336,10 @@ pub struct NightPostApp {
     selection: Selection,
     search: String,
     focus_search: bool,
+    /// Runs searches off the UI thread (`searcher.rs`).
+    searcher: crate::searcher::Searcher,
+    /// When to send the search being typed (see `search.rs`).
+    search_due: Option<Instant>,
     rows: Vec<Row>,
     selected: Option<usize>,
     open: Option<OpenThread>,
@@ -519,16 +524,7 @@ impl NightPostApp {
             let _ = demo::seed(&store);
         }
         install_image_loaders(ctx);
-        let themes = theme::discover();
-        // Themes that were dropped: their dark ones become Moonlit Dark,
-        // anything else follows the system.
-        let theme_id = match saved_theme.as_deref() {
-            Some(id) if themes.iter().any(|t| t.id == id) => id.to_string(),
-            Some("nightpost-dark" | "nightpost-darkside") => theme::MOONLIT_DARK.into(),
-            _ => theme::MOONLIT.into(),
-        };
-        let colors = Colors::new(theme_palette(&themes, &theme_id, system_dark(ctx)));
-        colors.apply(ctx);
+        let (themes, theme_id, colors) = starting_theme(ctx, saved_theme);
         let worker = Worker::spawn(store.path().to_path_buf(), ctx.clone());
         // Tests never touch the real keychain.
         if !cfg!(test) {
@@ -536,6 +532,8 @@ impl NightPostApp {
         }
         let faces = crate::avatars::Faces::new(ctx, worker.avatars.clone());
         let mut app = Self {
+            searcher: crate::searcher::Searcher::spawn(store.path().to_path_buf(), ctx.clone()),
+            search_due: None,
             store,
             worker,
             faces,
@@ -661,7 +659,6 @@ impl NightPostApp {
         self.snoozed_count = self.store.snoozed_count().unwrap_or(0);
         self.sigs = SignatureBook::load(&self.store);
 
-        let keep = self.selected.and_then(|i| self.rows.get(i)).map(|r| (r.t.account_id, r.t.thread_key.clone()));
         let mut query = format!("{} {}", self.search, self.filter.token());
         if self.tabs_shown() {
             let mut list: Vec<(u8, String)> = vec![(ALL_TAB, "All".to_string())];
@@ -675,20 +672,34 @@ impl NightPostApp {
                 query.push_str(&format!(" category:{}", self.category));
             }
             if let Some(v) = self.view() {
+                let counts = self.store.unread_by_tab(&v).unwrap_or_default();
+                let all: i64 = counts.values().sum();
                 self.tabs = list
                     .into_iter()
-                    .map(|(c, name)| {
-                        let q = if c == ALL_TAB { "is:unread".to_string() } else { format!("is:unread category:{c}") };
-                        let unread = self.store.threads(&v, &q, 500).map(|t| t.len() as i64).unwrap_or(0);
-                        (c, name, unread)
-                    })
+                    .map(|(c, name)| (c, name, if c == ALL_TAB { all } else { counts.get(&c).copied().unwrap_or(0) }))
                     .collect();
             }
         }
-        self.rows = match self.view() {
+        // A search runs on its own thread; its rows arrive in `poll_search`.
+        // An answer still to come for an earlier search isn't wanted now.
+        self.search_due = None;
+        match self.view() {
+            Some(v) if !self.search.trim().is_empty() => self.searcher.ask(v, query.trim().to_string()),
+            view => {
+                self.searcher.cancel();
+                let rows = self.list_rows(view, query.trim());
+                self.show_rows(rows);
+            }
+        }
+        self.refresh_open();
+    }
+
+    /// The rows of an unsearched list: `view`, or the snoozed conversations.
+    fn list_rows(&self, view: Option<MailboxView>, query: &str) -> Vec<Row> {
+        match view {
             Some(v) => self
                 .store
-                .threads(&v, query.trim(), 500)
+                .threads(&v, query, 500)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|t| {
@@ -710,7 +721,14 @@ impl NightPostApp {
                     ListFilter::Attachments => r.t.has_attachments,
                 })
                 .collect(),
-        };
+        }
+    }
+
+    /// Show these rows in the list, keeping the selection on the same
+    /// conversation if it's still there.
+    fn show_rows(&mut self, rows: Vec<Row>) {
+        let keep = self.selected.and_then(|i| self.rows.get(i)).map(|r| (r.t.account_id, r.t.thread_key.clone()));
+        self.rows = rows;
         // Moved away but not yet landed: keep them hidden. Once a reload no
         // longer finds one here, its move is done.
         let now = Instant::now();
@@ -731,6 +749,10 @@ impl NightPostApp {
         if self.marked.len() < 2 {
             self.marked.clear();
         }
+    }
+
+    /// Bring the open conversation up to date, or close it if it's gone.
+    fn refresh_open(&mut self) {
         if let Some(o) = &self.open {
             let (a, k) = (o.account_id, o.thread_key.clone());
             let msgs = self.store.thread_messages(a, &k).unwrap_or_default();
@@ -857,6 +879,21 @@ fn system_dark(ctx: &egui::Context) -> bool {
 }
 
 /// The palette for theme `id`; "Moonlit" picks its light or dark variant.
+/// The installed themes, the one to start with and its colours, applied
+/// to `ctx`. Themes that were dropped: their dark ones become Moonlit
+/// Dark, anything else follows the system.
+fn starting_theme(ctx: &egui::Context, saved: Option<String>) -> (Vec<Theme>, String, Colors) {
+    let themes = theme::discover();
+    let theme_id = match saved.as_deref() {
+        Some(id) if themes.iter().any(|t| t.id == id) => id.to_string(),
+        Some("nightpost-dark" | "nightpost-darkside") => theme::MOONLIT_DARK.into(),
+        _ => theme::MOONLIT.into(),
+    };
+    let colors = Colors::new(theme_palette(&themes, &theme_id, system_dark(ctx)));
+    colors.apply(ctx);
+    (themes, theme_id, colors)
+}
+
 fn theme_palette(themes: &[Theme], id: &str, dark: bool) -> nightpost_core::theme::Palette {
     let id = if id == theme::MOONLIT { if dark { theme::MOONLIT_DARK } else { theme::MOONLIT_LIGHT } } else { id };
     themes.iter().find(|t| t.id == id).unwrap_or(&themes[0]).palette()
@@ -921,6 +958,7 @@ impl NightPostApp {
     pub fn frame(&mut self, ctx: &egui::Context) {
         self.follow_system_theme(ctx);
         self.handle_events();
+        self.poll_search(ctx);
         if !self.pending_sends.is_empty() {
             self.flush_sends(false);
             ctx.request_repaint_after(Duration::from_millis(250));

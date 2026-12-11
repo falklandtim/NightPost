@@ -573,10 +573,11 @@ impl Server {
                 let inbox = MailboxView::Unified(FolderRole::Inbox);
                 let mut tabs: Vec<(u8, String)> = crate::category::ALL.iter().map(|c| (*c, crate::category::label(*c).to_string())).collect();
                 tabs.extend(self.store.tabs()?);
+                let counts = self.store.unread_by_tab(&inbox)?;
                 let list: Vec<Value> = tabs
                     .into_iter()
                     .map(|(c, name)| {
-                        let unread = self.store.threads(&inbox, &format!("is:unread category:{c}"), 500).map(|t| t.len()).unwrap_or(0);
+                        let unread = counts.get(&c).copied().unwrap_or(0);
                         json!({"name": name, "own": crate::category::is_tab(c), "unread": unread})
                     })
                     .collect();

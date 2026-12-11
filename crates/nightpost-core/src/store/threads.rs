@@ -146,6 +146,7 @@ impl Store {
                                 pinned: false,
                                 woken: r.get::<_, Option<i64>>(12)?.map(from_ts),
                                 category: 0,
+                                snippet_hits: Vec::new(),
                             },
                             vec![msgid],
                             r.get(13)?,
@@ -165,8 +166,9 @@ impl Store {
         if let Some(fts) = &search.fts {
             let mut hits = self.hit_snippets(fts, &best)?;
             for (t, id) in out.iter_mut().zip(best) {
-                if let Some(hit) = hits.remove(&id) {
-                    t.snippet = hit;
+                if let Some((snippet, ranges)) = hits.remove(&id) {
+                    t.snippet = snippet;
+                    t.snippet_hits = ranges;
                 }
             }
         }

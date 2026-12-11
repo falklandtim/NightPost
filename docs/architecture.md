@@ -15,6 +15,7 @@ nightpost (binary)
 ├── main.rs            start-up: the window, or `nightpost mcp`, or `nightpost themes`
 ├── app/               the window (state in mod.rs; one file per part, see below)
 ├── worker.rs          background threads: sync, push, actions, sender pictures
+├── searcher.rs        the search thread: the list's searches, newest only
 ├── inbox_lane.rs      syncs an Inbox the moment push says it changed, apart from the full sync
 ├── composer.rs        compose / reply / forward windows
 ├── web_host.rs        native windows holding a web page (the formatted composer)
@@ -68,6 +69,7 @@ The UI thread draws each frame and never waits on the network.
 | push | One IMAP IDLE connection per account on its Inbox, run by a supervisor that replaces stalled ones, re-issued every 8 minutes and restarted after sleep. Every IMAP connection sends TCP keepalives after 60 quiet seconds (`engine::open_tcp`), so a silent IDLE isn't dropped on the way. A change from the server goes to the `inbox` thread. | `worker::push` |
 | `inbox` | Syncs just the Inbox of each account push says changed, at once, apart from `sync`, so new mail never waits behind a full sync (Gmail's can take minutes). Pushes that queue up meanwhile become one sync per account; accounts run side by side, each with its own connection and database handle. It may sync an Inbox at the same moment as `sync` does; the store keeps one row per folder and UID, so that's safe. | `inbox_lane::spawn` |
 | `actions` | Takes each `Cmd` from the UI and runs it on its own short-lived thread. Commands on the same conversation take turns in the order sent (`Turns`), so an undo never overtakes its action. At most three run against one account's server at once (`Lanes`), so a burst doesn't hit Gmail's connection limit. | `worker::Worker::spawn` |
+| `search` | Runs the list's searches, with its own database handle, so typing never waits on the database. Not the sync thread, which can be busy with a server for seconds. The UI sends a search 100 ms after typing pauses (`app/search.rs`); searches that queue up are skipped for the newest, and the UI shows an answer only if it's for the newest search it sent. Unsearched lists are still read on the UI thread: they're quick. | `searcher::Searcher::spawn` |
 | `search-index` | Once, at launch: adds mail saved before the search index existed to it, 500 messages per transaction, then ends. Later launches find nothing to do. The MCP server and the iPhone app start it too. | `store::index_in_background` |
 | `avatars-N` | A few sender-picture lookups at a time (Contacts photo, BIMI logo, site icon). | `worker::Worker::spawn` |
 | GTK (Linux only) | GTK 4's main loop (a `glib::MainLoop`), for WebKitGTK 6.0: the composer windows and the off-screen HTML view. Other threads post work to it. | `web_host` |

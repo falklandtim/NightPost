@@ -257,6 +257,25 @@ pub fn paragraph(painter: &egui::Painter, pos: egui::Pos2, text: &str, font: egu
     painter.galley(pos, galley, color);
 }
 
+/// [`paragraph`] in pieces, the `true` ones (a search's matched words)
+/// drawn in `hit` on a `mark` background. The pieces' spacing is kept
+/// as it is: the core gives search snippets on one line already.
+#[allow(clippy::too_many_arguments)] // one call site, mirroring paragraph() plus two colours
+pub fn marked_paragraph(painter: &egui::Painter, pos: egui::Pos2, parts: &[(&str, bool)], font: egui::FontId, color: Color32, hit: Color32, mark: Color32, max_width: f32, max_rows: usize) {
+    let mut job = egui::text::LayoutJob::default();
+    for (text, matched) in parts {
+        let format = if *matched {
+            egui::TextFormat { font_id: font.clone(), color: hit, background: mark, ..Default::default() }
+        } else {
+            egui::TextFormat::simple(font.clone(), color)
+        };
+        job.append(&drawable(text), 0.0, format);
+    }
+    job.wrap = egui::text::TextWrapping { max_width: max_width.max(1.0), max_rows, break_anywhere: false, overflow_character: Some('…') };
+    let galley = painter.layout_job(job);
+    painter.galley(pos, galley, color);
+}
+
 pub fn primary_button(ui: &mut egui::Ui, col: &Colors, label: &str) -> egui::Response {
     ui.add(
         egui::Button::new(egui::RichText::new(label).color(col.button_emphasis_text).strong())

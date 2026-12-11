@@ -293,6 +293,7 @@ impl NightPostApp {
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
             let (icon, text) = match (&self.selection, self.search.is_empty()) {
+                (_, false) if self.search_pending() => ("🔍", "Searching…"),
                 (_, false) => ("🔍", "No conversations match your search."),
                 _ if self.filter == ListFilter::Pinned => ("📌", "Nothing pinned. Press p on a conversation to keep it at the top."),
                 _ if self.filter != ListFilter::All => ("🔍", "No conversations match this filter."),
@@ -392,7 +393,15 @@ impl NightPostApp {
         }
 
         // Lines 3–4: a two-line preview.
-        style::paragraph(p, egui::pos2(x, top + 51.0), &t.snippet, egui::FontId::proportional(12.5), sub, rect.right() - 20.0 - x, 2);
+        let (pos, font, width) = (egui::pos2(x, top + 51.0), egui::FontId::proportional(12.5), rect.right() - 20.0 - x);
+        if t.snippet_hits.is_empty() {
+            style::paragraph(p, pos, &t.snippet, font, sub, width, 2);
+        } else {
+            // A search's matched words stand out: full-strength text on a
+            // wash of the accent (of the text, on an inverted selected row).
+            let mark = if selected { fg.gamma_multiply(0.25) } else { col.accent.gamma_multiply(0.22) };
+            style::marked_paragraph(p, pos, &t.snippet_parts(), font, sub, fg, mark, width, 2);
+        }
     }
 
     /// A conversation's right-click menu. Returns what was picked; the

@@ -14,6 +14,7 @@ mod logging;
 mod mac_web;
 mod onboarding;
 mod prefs;
+mod searcher;
 mod style;
 mod web_host;
 mod worker;

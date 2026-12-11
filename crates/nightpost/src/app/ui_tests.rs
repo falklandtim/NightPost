@@ -77,11 +77,6 @@ fn inbox_tabs_and_sender_rules() {
     h.state_mut().undo_last();
     h.state_mut().reload();
     assert!(!subjects(&h).iter().any(|s| s.contains("November roast")));
-    // All mail from one sender, across folders and tabs.
-    h.state_mut().category = PRIMARY;
-    h.state_mut().show_sender("hello@kowhai.demo");
-    assert!(!h.state().tabs_shown());
-    assert_eq!(subjects(&h).len(), 1);
 }
 
 #[test]

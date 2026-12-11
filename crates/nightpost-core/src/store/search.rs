@@ -101,16 +101,17 @@ impl Store {
     }
 
     /// The part of each message's body around the words that matched, on
-    /// one line, by message id; messages whose body didn't match are left
-    /// out. `fts` is the search's match expression (`filter.rs`).
-    pub(super) fn hit_snippets(&self, fts: &str, messages: &[i64]) -> Result<HashMap<i64, String>> {
+    /// one line, with where those words are in it ([`marked`]), by message
+    /// id; messages whose body didn't match are left out. `fts` is the
+    /// search's match expression (`filter.rs`).
+    pub(super) fn hit_snippets(&self, fts: &str, messages: &[i64]) -> Result<HashMap<i64, Marked>> {
         // One pass over the matches, keeping only these messages: asking
         // for each by rowid walks the whole match list every time (seconds
         // for a common word over 100,000 messages). The `+` stops SQLite
         // handing the rowid test to FTS5, which would do just that.
         // Column 3 is the body; the subject is shown on the row anyway.
         let mut st = self.conn.prepare_cached(
-            "SELECT rowid, snippet(messages_fts, 3, char(1), '', '…', 16) FROM messages_fts
+            "SELECT rowid, snippet(messages_fts, 3, char(1), char(2), '…', 16) FROM messages_fts
              WHERE messages_fts MATCH ?1 AND +rowid IN (SELECT value FROM json_each(?2))",
         )?;
         let ids = serde_json::to_string(messages)?;
@@ -120,12 +121,51 @@ impl Store {
             let (id, snippet) = row?;
             // FTS5 gives the body's opening words when only another column
             // matched; the start marker (char 1) says whether the body did.
-            if snippet.contains('\u{1}') {
-                out.insert(id, snippet.replace('\u{1}', "").split_whitespace().collect::<Vec<_>>().join(" "));
+            if snippet.contains(START) {
+                out.insert(id, marked(&snippet));
             }
         }
         Ok(out)
     }
+}
+
+/// A snippet's text and where the matched words are in it ([`marked`]).
+pub(super) type Marked = (String, Vec<std::ops::Range<usize>>);
+
+/// What FTS5's `snippet()` puts before and after each matching word.
+const START: char = '\u{1}';
+const END: char = '\u{2}';
+
+/// A snippet with its markers taken out and its spaces and line breaks
+/// made single spaces, and the byte ranges of the marked words in that.
+/// The email's own text could hold a marker character too; an unpaired
+/// one is dropped, so the worst it can do is mark the wrong words.
+fn marked(snippet: &str) -> Marked {
+    let mut text = String::with_capacity(snippet.len());
+    let mut hits = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut space = false;
+    for c in snippet.chars() {
+        match c {
+            START => open = open.or(Some(text.len() + usize::from(space && !text.is_empty()))),
+            END => {
+                if let Some(start) = open.take() {
+                    if start < text.len() {
+                        hits.push(start..text.len());
+                    }
+                }
+            }
+            c if c.is_whitespace() => space = true,
+            c => {
+                if space && !text.is_empty() {
+                    text.push(' ');
+                }
+                space = false;
+                text.push(c);
+            }
+        }
+    }
+    (text, hits)
 }
 
 /// Fill the search index on a thread of its own, from a new connection

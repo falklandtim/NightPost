@@ -63,6 +63,12 @@ struct InboxView: View {
         .onChange(of: model.search) { _, new in
             if new.isEmpty { Task { await model.reload() } }
         }
+        // Search as you type, once typing pauses: a newer letter cancels
+        // this task (and its wait) and starts another.
+        .task(id: model.search) {
+            guard !model.search.isEmpty, (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+            await model.reload()
+        }
         .refreshable { await model.sync() }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -227,6 +233,22 @@ struct ThreadRowView: View {
     let account: AccountInfo?
     let showAccount: Bool
 
+    /// The preview; in a search, the words that matched in bold and in
+    /// the full text colour, so you can see why it was found.
+    private var snippet: AttributedString {
+        guard !row.snippetParts.isEmpty else { return AttributedString(row.snippet) }
+        var out = AttributedString()
+        for part in row.snippetParts {
+            var piece = AttributedString(part.text)
+            if part.hit {
+                piece.inlinePresentationIntent = .stronglyEmphasized
+                piece.foregroundColor = .primary
+            }
+            out += piece
+        }
+        return out
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Avatar(name: row.people, email: row.latestEmail)
@@ -272,7 +294,7 @@ struct ThreadRowView: View {
                     }
                 }
                 .font(.caption)
-                Text(row.snippet)
+                Text(snippet)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)

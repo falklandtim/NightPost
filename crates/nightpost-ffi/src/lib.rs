@@ -129,6 +129,9 @@ pub struct ThreadRow {
     /// The latest sender's address, for their picture.
     pub latest_email: String,
     pub snippet: String,
+    /// In a search, `snippet` in pieces, the words that matched marked, to
+    /// show them highlighted. Empty otherwise: show `snippet` as it is.
+    pub snippet_parts: Vec<SnippetPart>,
     /// When it sorts: the latest message, or when it came back from snooze.
     pub date: i64,
     pub count: i64,
@@ -138,6 +141,13 @@ pub struct ThreadRow {
     pub has_attachments: bool,
     /// When a snoozed conversation comes back.
     pub snoozed_until: Option<i64>,
+}
+
+/// A piece of a row's snippet; `hit` marks the words a search matched.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct SnippetPart {
+    pub text: String,
+    pub hit: bool,
 }
 
 /// An attachment's name and size; the file itself is fetched when opened.
@@ -486,7 +496,13 @@ fn account_info(a: Account) -> AccountInfo {
 
 fn thread_row(t: ThreadSummary, snoozed_until: Option<i64>) -> ThreadRow {
     let names: Vec<&str> = t.participants.iter().map(|c| if c.name.is_empty() { c.email.as_str() } else { c.name.as_str() }).collect();
+    let snippet_parts = if t.snippet_hits.is_empty() {
+        Vec::new()
+    } else {
+        t.snippet_parts().into_iter().map(|(text, hit)| SnippetPart { text: text.to_string(), hit }).collect()
+    };
     ThreadRow {
+        snippet_parts,
         account_id: t.account_id,
         date: t.list_date().timestamp(),
         latest_email: t.participants.last().map(|c| c.email.clone()).unwrap_or_default(),
