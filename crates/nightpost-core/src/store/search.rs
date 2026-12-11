@@ -102,7 +102,7 @@ impl Store {
 
     /// The part of each message's body around the words that matched, on
     /// one line, by message id; messages whose body didn't match are left
-    /// out. `fts` is the search's match expression ([`match_expression`]).
+    /// out. `fts` is the search's match expression (`filter.rs`).
     pub(super) fn hit_snippets(&self, fts: &str, messages: &[i64]) -> Result<HashMap<i64, String>> {
         // One pass over the matches, keeping only these messages: asking
         // for each by rowid walks the whole match list every time (seconds
@@ -145,27 +145,24 @@ pub fn index_in_background(path: PathBuf) {
     }
 }
 
-/// One search word as an FTS5 query term: the word's tokens as a phrase,
-/// the last one a prefix ("inv" finds "invoice"), limited to `column` if
-/// given. `None` for a word with nothing to search for, such as "!!!".
-/// The word is quoted, so FTS5's own syntax (`AND`, `*`, `:`, brackets)
-/// in it is searched as text, never run.
-pub(super) fn term(word: &str, column: Option<&str>) -> Option<String> {
-    if !word.chars().any(char::is_alphanumeric) {
+/// Search words as an FTS5 query term: their tokens as a phrase, the
+/// last one a prefix if `prefix` ("inv" finds "invoice"), limited to
+/// `column` if given. `None` for words with nothing to search for, such
+/// as "!!!". The words are quoted, so FTS5's own syntax (`AND`, `*`, `:`,
+/// brackets) in them is searched as text, never run.
+pub(super) fn term(words: &str, column: Option<&str>, prefix: bool) -> Option<String> {
+    if !words.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let phrase = format!("\"{}\"*", word.replace('"', "\"\""));
+    let phrase = format!("\"{}\"{}", words.replace('"', "\"\""), if prefix { "*" } else { "" });
     Some(match column {
         Some(c) => format!("{c} : {phrase}"),
         None => phrase,
     })
 }
 
-/// The terms joined into one FTS5 match expression (all must match), or
-/// `None` if there are none.
-pub(super) fn match_expression(terms: &[String]) -> Option<String> {
-    (!terms.is_empty()).then(|| terms.join(" AND "))
-}
+mod filter;
+pub(super) use filter::Search;
 
 #[cfg(test)]
 mod tests;

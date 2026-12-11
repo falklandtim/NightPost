@@ -197,6 +197,83 @@ fn hostile_queries_are_just_words() {
     assert_eq!(subjects(&s, "(yak)"), ["Gnu \"quoted\" (yak) * NEAR"]);
 }
 
+/// Phrases, OR, `-` and groups, as Gmail reads them.
+#[test]
+fn phrases_or_and_not() {
+    let s = tmp();
+    let f = folder(&s, "Tests", FolderRole::Other);
+    mail(&s, f, 1, "Gecko one", "the gecko report is late", 1);
+    mail(&s, f, 2, "Gecko two", "report about the gecko", 1);
+    mail(&s, f, 3, "Iguana", "the iguana report", 1);
+    let mut both = subjects(&s, "\"gecko report\"");
+    assert_eq!(both, ["Gecko one"], "a phrase is the words in order");
+    both = subjects(&s, "gecko OR iguana");
+    both.sort();
+    assert_eq!(both, ["Gecko one", "Gecko two", "Iguana"]);
+    let mut not = subjects(&s, "report -gecko");
+    assert_eq!(not, ["Iguana"]);
+    not = subjects(&s, "report -subject:(one OR iguana)");
+    assert_eq!(not, ["Gecko two"]);
+    // Words in an OR with a flag are found too.
+    s.conn.execute("UPDATE messages SET starred=1 WHERE subject='Gecko two'", []).unwrap();
+    let mut either = subjects(&s, "label:tests (iguana OR is:starred)");
+    either.sort();
+    assert_eq!(either, ["Gecko two", "Iguana"]);
+    assert!(subjects(&s, "\"report gecko iguana\"").is_empty());
+}
+
+/// Dates, sizes, read state and attachment names.
+#[test]
+fn dates_sizes_flags_and_file_names() {
+    let s = tmp();
+    let f = folder(&s, "Tests", FolderRole::Other);
+    mail(&s, f, 1, "Marmot new", "marmot", 2);
+    mail(&s, f, 2, "Marmot old", "marmot", 200);
+    let id = mail(&s, f, 3, "Marmot big", &format!("marmot {}", "x".repeat(20_000)), 30);
+    assert_eq!(subjects(&s, "marmot newer_than:1w"), ["Marmot new"]);
+    assert_eq!(subjects(&s, "marmot older_than:6m"), ["Marmot old"]);
+    let mut mid = subjects(&s, "marmot after:\"100 days ago\" before:yesterday");
+    mid.sort();
+    assert_eq!(mid, ["Marmot big", "Marmot new"]);
+    assert_eq!(subjects(&s, "marmot larger:10k"), ["Marmot big"]);
+    assert_eq!(subjects(&s, "marmot smaller:10k").len(), 2);
+    s.conn.execute("UPDATE messages SET unread=1 WHERE id=?1", [id]).unwrap();
+    assert_eq!(subjects(&s, "marmot is:unread"), ["Marmot big"]);
+    assert_eq!(subjects(&s, "marmot is:read").len(), 2);
+    s.conn
+        .execute("UPDATE messages SET attachments=?2 WHERE id=?1", params![id, r#"[{"filename":"Marmot-Census.pdf","mime_type":"application/pdf","size":5000000}]"#])
+        .unwrap();
+    assert_eq!(subjects(&s, "filename:census"), ["Marmot big"]);
+    assert_eq!(subjects(&s, "marmot larger:4M"), ["Marmot big"]);
+    assert!(subjects(&s, "subject:census").is_empty());
+}
+
+/// `in:` and `label:` look at every copy of a message, as Gmail keeps
+/// one per label: a message in the Inbox labelled Work is found by both.
+#[test]
+fn folders_and_labels_by_any_copy() {
+    let s = tmp();
+    let inbox = folder(&s, "INBOX", FolderRole::Inbox);
+    let work = folder(&s, "Work Stuff", FolderRole::Other);
+    let id = mail(&s, inbox, 9001, "Lemur plans", "lemur", 1);
+    let mut copy = s.message(id).unwrap().unwrap();
+    copy.folder_id = work.1;
+    copy.uid = 1;
+    s.insert_message(&copy).unwrap();
+    mail(&s, work, 2, "Lemur budget", "lemur", 1);
+    let mut work_mail = subjects(&s, "lemur label:\"work stuff\"");
+    work_mail.sort();
+    assert_eq!(work_mail, ["Lemur budget", "Lemur plans"]);
+    assert_eq!(subjects(&s, "lemur label:work-stuff in:inbox"), ["Lemur plans"]);
+    assert_eq!(subjects(&s, "lemur -in:inbox"), ["Lemur budget"]);
+    assert_eq!(subjects(&s, "lemur in:\"Work Stuff\"").len(), 2);
+    assert!(subjects(&s, "lemur label:nowhere").is_empty());
+    // Sent is a role.
+    mail(&s, folder(&s, "Sent", FolderRole::Sent), 1, "Lemur reply", "lemur", 1);
+    assert_eq!(subjects(&s, "lemur in:sent"), ["Lemur reply"]);
+    assert_eq!(subjects(&s, "in:anywhere lemur").len(), 3);
+}
+
 /// Timings over many messages, so a later change can't make search
 /// slower unseen: each query took 100 ms or less on Tim's MacBook Pro
 /// (2026-12-11), and must stay under 400 ms. Slow to set up, so run by hand:
@@ -217,7 +294,7 @@ fn searches_many_messages_quickly() {
     }
     s.conn.execute_batch("COMMIT").unwrap();
     eprintln!("saved {N} messages in {:.1} s", started.elapsed().as_secs_f64());
-    for q in ["invoice", "inv", "dinner flight", "from:robin", "subject:contract", "zzzz", "lorem", "invoice is:unread", "lorem has:attachment"] {
+    for q in ["invoice", "inv", "dinner flight", "from:robin", "subject:contract", "zzzz", "lorem", "invoice is:unread", "lorem has:attachment", "\"see you at the dinner\"", "invoice OR receipt -flight", "report older_than:1y", "label:tests photos", "larger:1M"] {
         let started = std::time::Instant::now();
         let n = s.threads(&MailboxView::Everything, q, 500).unwrap().len();
         let took = started.elapsed();

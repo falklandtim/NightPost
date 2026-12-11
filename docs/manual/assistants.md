@@ -48,7 +48,7 @@ If NightPost doesn't appear in Claude, check that the path in step 2 is where Ni
 
 ## What an assistant can do
 
-- **Look around:** list your accounts and folders, list conversations, and search (with the same `from:`, `subject:`, `is:unread` and other words as the search box).
+- **Look around:** list your accounts and folders, list conversations, and search (with the same syntax as the search box: see [Searching](reading.md#searching)). Each search's answer says how NightPost read the query, so the assistant can see, say, which day `after:monday` meant.
 - **Read:** read whole conversations; see an email as it was designed, with its pictures; and open attachments.
 - **Triage:** mark read or unread, star, move (archive, trash, spam or a folder), add or remove Gmail labels, pin, and sort senders or conversations into Inbox tabs.
 - **Snooze and unsnooze** conversations, and list what's snoozed.

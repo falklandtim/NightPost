@@ -63,10 +63,10 @@ fn tools() -> Value {
         tool("list_threads", "List conversations in a mailbox, pinned ones first. Snoozed threads are hidden until they wake.",
             json!({"type":"object","properties":{
                 "mailbox":{"type":"string","description":"inbox, starred, sent, drafts, archive, spam, trash, snoozed — or a folder id","default":"inbox"},
-                "query":{"type":"string","description":"Optional filter. Supports words plus from:, to:, subject:, is:unread, is:starred, is:pinned, has:attachment, category:primary|promotions|social (the inbox tabs)"},
+                "query":{"type":"string","description":"Optional filter, in the search syntax (see search)."},
                 "limit":{"type":"integer","default":25,"maximum":200}
             }}), true, false),
-        tool("search", "Search every account's mail. Same syntax as the app's search bar.",
+        tool("search", "Search every account's mail, best matches first. Same syntax as the app's search box, which is Gmail's: words (matched from their start), \"exact phrase\", -word, a OR b, ( ), from: to: cc: subject: filename:, is:unread|read|starred|unstarred|pinned, has:attachment, in:inbox|sent|drafts|archive|trash|spam|anywhere or a folder name, label:, category: (an inbox tab), before: after: (2026/01/31, yesterday, monday, \"last month\", march), older_than: newer_than: (3d, 2w, 6m, 1y), larger: smaller: (5M, 200K). Trash and Spam are left out unless asked for. Only mail stored on this computer is searched. The reply's \"understood\" shows how the query was read.",
             json!({"type":"object","required":["query"],"properties":{
                 "query":{"type":"string"},
                 "limit":{"type":"integer","default":25}
@@ -420,6 +420,26 @@ impl Server {
         Ok((out, extra))
     }
 
+    /// `list_threads`, or `search` (every account, saying how the query
+    /// was read). `limit` is already capped.
+    fn list_threads(&mut self, name: &str, args: &Value, limit: usize) -> Result<Value> {
+        let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let mailbox = if name == "search" { "all".to_string() } else { s("mailbox") };
+        let mailbox = if mailbox.is_empty() { "inbox".to_string() } else { mailbox };
+        if mailbox == "snoozed" {
+            return self.call("list_snoozed", args);
+        }
+        let query = s("query");
+        let view = if mailbox == "all" { MailboxView::Everything } else { self.view(&mailbox)? };
+        let threads = self.store.threads(&view, &query, limit)?;
+        let list: Vec<Value> = threads.iter().map(|t| self.thread_json(t)).collect::<Result<_>>()?;
+        let mut out = json!({"mailbox": mailbox, "count": list.len(), "threads": list});
+        if name == "search" {
+            out["understood"] = json!(crate::search::Query::parse(&query).canonical());
+        }
+        Ok(out)
+    }
+
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25).min(200) as usize;
@@ -451,18 +471,7 @@ impl Server {
                 }
                 Ok(json!({"folders": out}))
             }
-            "list_threads" | "search" => {
-                let mailbox = if name == "search" { "all".to_string() } else { s("mailbox") };
-                let mailbox = if mailbox.is_empty() { "inbox".to_string() } else { mailbox };
-                if mailbox == "snoozed" {
-                    return self.call("list_snoozed", args);
-                }
-                let query = s("query");
-                let view = if mailbox == "all" { MailboxView::Everything } else { self.view(&mailbox)? };
-                let threads = self.store.threads(&view, &query, limit)?;
-                let list: Vec<Value> = threads.iter().map(|t| self.thread_json(t)).collect::<Result<_>>()?;
-                Ok(json!({"mailbox": mailbox, "count": list.len(), "threads": list}))
-            }
+            "list_threads" | "search" => self.list_threads(name, args, limit),
             "read_thread" => {
                 let (acc, key) = split_thread_id(&s("thread_id"))?;
                 let msgs = self.store.thread_messages(acc, &key)?;
@@ -961,6 +970,10 @@ mod tests {
         let r = rpc(&mut s, 2, "tools/call", json!({"name":"label_thread","arguments":{"thread_id":tid,"label":"Clients","create":true}}));
         assert_eq!(r["result"]["isError"], false, "{r}");
         assert_eq!(r["result"]["structuredContent"]["labels"], json!(["Clients"]));
+        // The search syntax reaches labels, and says how it read the query.
+        let r = rpc(&mut s, 20, "tools/call", json!({"name":"search","arguments":{"query":"label:clients  -is:pinned ROADMAP OR nothing"}}));
+        assert_eq!(r["result"]["structuredContent"]["count"], 1, "{r}");
+        assert_eq!(r["result"]["structuredContent"]["understood"], "label:clients -is:pinned (ROADMAP OR nothing)");
         // Labelling leaves it in the inbox.
         let r = rpc(&mut s, 3, "tools/call", json!({"name":"list_threads","arguments":{"mailbox":"inbox","query":"subject:roadmap"}}));
         assert_eq!(r["result"]["structuredContent"]["count"], 1);

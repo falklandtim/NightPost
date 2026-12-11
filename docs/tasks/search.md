@@ -1,6 +1,6 @@
 # Search: from garbage to great
 
-A plan, written 2026-12-11. Phase 1 is built (2026-12-11, see its notes); the rest is not.
+A plan, written 2026-12-11. Phases 1 and 2 are built (2026-12-11, see their notes); the rest is not.
 
 ## Why search is bad today
 
@@ -96,6 +96,37 @@ A real parser in `nightpost-core` (`search/query.rs`), replacing `split_whitespa
   get better search for free.
 - Bad input never errors: an unknown operator is searched as plain words. Unit tests for each
   operator and for hostile input (unbalanced quotes, huge queries, emoji).
+
+**Built, 2026-12-11** (`search/` in core: `query.rs` the parser, `values.rs` dates and sizes,
+`server.rs` the Gmail and IMAP forms; `store/search/filter.rs` the SQL). How it differs from the
+plan above:
+
+- **Dates have their own small parser**, not snooze's `parse_when`: that one looks forward
+  ("monday" is next Monday), search looks back. It takes `2026/01/31`, `2026-01-31`, `2026/03`,
+  `2026`, Unix seconds, `today`, `yesterday`, weekdays, `"last monday"`, `this/last
+  week/month/year`, month names (`march`, `"march 2025"`) and `"3 days ago"`. **Seasons are left
+  out**: "last spring" is different months in Auckland and London. Easy to add if Tim wants it
+  read the New Zealand way.
+- **Local SQL**: top-level conditions made only of words (and `OR` between words) become one FTS5
+  match, which ranks; anything else is SQL, with words under `-` or beside a flag in an `OR` as a
+  subquery on the index. `in:` and `label:` match a message if **any copy** of it is in the
+  folder (by Message-ID), because Gmail keeps a copy per label: `in:inbox label:work` works.
+- `to:` and `cc:` are the same locally (the index keeps To and Cc in one column); the IMAP form
+  tells them apart. `larger:`/`smaller:` are rough locally (text plus attachment sizes): we don't
+  store the server's size.
+- **Server forms** (`Query::gmail_search`, `Query::imap_search`) are built and tested but nothing
+  calls them yet: that's phase 4. What the server can't know (`is:pinned`, NightPost's own tabs;
+  for IMAP also folders, `has:attachment`, `filename:`) is left out so the server's answer is
+  always a superset, for the local query to filter. Strings are quoted and stripped of control
+  characters, so a query can't break out of the IMAP command. **Check in phase 4**: non-ASCII in a
+  quoted string (Gmail may want a literal), and that `imap` 2.4.1 passes `X-GM-RAW` through.
+- `Query::canonical` writes the query back as understood; the MCP `search` tool returns it as
+  `understood`. Phase 5's chips can use the same tree.
+- Limits: 1,000 characters, 64 terms, brackets and `-` 16 deep; the rest is ignored.
+- Timings (same ignored test, 100,000 messages): the new operators, phrases and `OR` all 140 ms
+  or less; `label:` is the slowest.
+- The app needed no change: it already passes its words (plus the filter buttons' `is:unread`
+  and the tab's `category:N`) through `Store::threads`, as do the iPhone and MCP.
 
 ### Phase 3: off the UI thread (app)
 

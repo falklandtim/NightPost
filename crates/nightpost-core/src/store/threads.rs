@@ -4,15 +4,18 @@
 
 use super::*;
 
-/// What a search asks of the list beyond its `WHERE` words.
-pub(super) struct Search {
-    /// The full-text match expression, if the query had words to look up.
-    fts: Option<String>,
-    /// The query asked for Trash or Spam (`in:trash`, `in:spam`).
-    bin: bool,
-}
-
 impl Store {
+    /// Archived mail, over `messages m` and its folder `f`: the Archive
+    /// view and `in:archive`. Gmail has no Archive folder: archived mail
+    /// is what's in All Mail but not the Inbox. Accounts with a real
+    /// Archive (iCloud) use that alone, so their All Mail (if any) isn't
+    /// doubled up.
+    pub(super) const ARCHIVED: &'static str = "(f.role = 'archive'
+        OR (f.role = 'all'
+            AND NOT EXISTS (SELECT 1 FROM folders fa WHERE fa.account_id = m.account_id AND fa.role = 'archive')
+            AND NOT EXISTS (SELECT 1 FROM messages mi JOIN folders fi ON fi.id = mi.folder_id
+                            WHERE mi.account_id = m.account_id AND mi.thread_key = m.thread_key AND fi.role = 'inbox')))";
+
     /// The `WHERE` words that pick one mailbox's messages for [`Store::threads`].
     pub(super) fn view_filter(view: &MailboxView, sql: &mut String, args: &mut Vec<Box<dyn rusqlite::ToSql>>) {
         match view {
@@ -24,17 +27,8 @@ impl Store {
             MailboxView::Unified(FolderRole::Starred) => {
                 sql.push_str(" AND m.starred = 1 ");
             }
-            // Gmail has no Archive folder: archived mail is what's in All
-            // Mail but not the Inbox. Accounts with a real Archive (iCloud)
-            // use that alone, so their All Mail (if any) isn't doubled up.
             MailboxView::Unified(FolderRole::Archive) => {
-                sql.push_str(
-                    " AND (f.role = 'archive'
-                       OR (f.role = 'all'
-                           AND NOT EXISTS (SELECT 1 FROM folders fa WHERE fa.account_id = m.account_id AND fa.role = 'archive')
-                           AND NOT EXISTS (SELECT 1 FROM messages mi JOIN folders fi ON fi.id = mi.folder_id
-                                           WHERE mi.account_id = m.account_id AND mi.thread_key = m.thread_key AND fi.role = 'inbox'))) ",
-                );
+                sql.push_str(&format!(" AND {} ", Self::ARCHIVED));
             }
             MailboxView::Unified(role) => {
                 sql.push_str(" AND f.role = ? ");
@@ -43,55 +37,10 @@ impl Store {
         }
     }
 
-    /// Add a search's words to the list query: `is:unread`, `is:starred`,
-    /// `is:pinned`, `category:`, `has:attachment` and `in:trash` /
-    /// `in:spam` become `WHERE` words; `from:`, `subject:`, `to:` (To and
-    /// Cc) and plain words become terms for the full-text index
-    /// (`search.rs`), returned for [`Store::threads`] to join on.
-    pub(super) fn search_filter(&self, query: &str, sql: &mut String, args: &mut Vec<Box<dyn rusqlite::ToSql>>) -> Search {
-        let mut terms = Vec::new();
-        let mut bin = false;
-        for word in query.split_whitespace() {
-            match word {
-                "is:unread" => sql.push_str(" AND m.unread = 1 "),
-                "is:starred" => sql.push_str(" AND m.starred = 1 "),
-                "is:pinned" => sql.push_str(" AND EXISTS (SELECT 1 FROM pins p WHERE p.account_id=m.account_id AND p.thread_key=m.thread_key) "),
-                "has:attachment" => sql.push_str(" AND m.attachments <> '[]' "),
-                "in:trash" | "in:spam" => {
-                    bin = true;
-                    sql.push_str(" AND f.role = ? ");
-                    args.push(Box::new(word.trim_start_matches("in:").to_string()));
-                }
-                _ => {
-                    // category:promotions (the inbox tabs).
-                    if let Some(name) = word.strip_prefix("category:") {
-                        // An unknown tab matches nothing.
-                        match self.category_by_name(name) {
-                            Some(c) => {
-                                sql.push_str(&format!(" AND {} = ? ", Self::THREAD_CATEGORY));
-                                args.push(Box::new(c));
-                            }
-                            None => sql.push_str(" AND 0 "),
-                        }
-                        continue;
-                    }
-                    let found = match word.split_once(':') {
-                        Some(("from", t)) => search::term(t, Some("sender")),
-                        Some(("subject", t)) => search::term(t, Some("subject")),
-                        Some(("to", t)) => search::term(t, Some("recipients")),
-                        _ => search::term(word, None),
-                    };
-                    terms.extend(found);
-                }
-            }
-        }
-        Search { fts: search::match_expression(&terms), bin }
-    }
-
     /// The SQL, its arguments and the search for [`Store::threads`]: every
     /// message in the view that matches, best first or newest first, one
     /// row per folder copy.
-    fn list_query(&self, view: &MailboxView, query: &str) -> (String, Vec<Box<dyn rusqlite::ToSql>>, Search) {
+    fn list_query(&self, view: &MailboxView, query: &str) -> (String, Vec<Box<dyn rusqlite::ToSql>>, search::Search) {
         let now = Utc::now().timestamp();
         let mut filter = String::new();
         let mut filter_args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
@@ -136,7 +85,7 @@ impl Store {
 
     /// Thread rows for the list view.
     ///
-    /// * `query` – search words (see `search_filter`). With words to
+    /// * `query` – search words, Gmail's syntax (`crate::search`, made SQL by `search/filter.rs`). With words to
     ///   look up, rows come best match first (`search::RANK`), each with
     ///   the matching part of its text as the preview; otherwise newest
     ///   first. Searching [`MailboxView::Everything`] leaves out Trash and

@@ -54,19 +54,30 @@ Words match from their start, so you can stop part way: `inv` finds "invoice", b
 
 The first time you open this version, NightPost adds your mail to its search index in the background; that takes a few seconds, and until then a search may miss some older mail. Only the mail on this computer is searched (for most folders, the newest 300 emails and whatever arrived since).
 
-You can narrow a search:
+Search uses Gmail's syntax, so if you know Gmail's you know NightPost's. Words you type must all be found. You can also:
 
 | Type | To find |
 |---|---|
-| `from:anna` | mail from Anna |
-| `to:sam@example.com` | mail to (or copied to) that address |
-| `subject:invoice` | "invoice" in the subject |
-| `is:unread`, `is:starred`, `is:pinned` | unread, starred or pinned conversations |
+| `"exact words"` | those words together, in that order |
+| `-word` | mail without the word (`-from:anna`, `-(a b)` work too) |
+| `invoice OR receipt` | either word (`OR` in capitals); `{invoice receipt}` is the same |
+| `( )` | a group: `from:anna (invoice OR receipt)` |
+| `from:anna` | mail from Anna (`from:"Anna Smith"` for a full name) |
+| `to:sam@example.com` | mail to (or copied to) that address; `cc:` too |
+| `subject:invoice` | "invoice" in the subject; `subject:(tax return)` for both words |
+| `filename:pdf` | attachments with "pdf" in their name |
+| `is:unread`, `is:read`, `is:starred`, `is:unstarred`, `is:pinned` | conversations in that state |
 | `has:attachment` | conversations with attachments |
-| `category:promotions` | one Inbox tab |
-| `in:trash`, `in:spam` | mail in Trash or Spam |
+| `in:inbox`, `in:sent`, `in:drafts`, `in:archive` | mail in that place |
+| `in:trash`, `in:spam`, `in:anywhere` | mail in Trash or Spam, or everywhere including them |
+| `label:receipts`, `in:receipts` | mail in that folder or Gmail label (`label:tax-2026` for "Tax 2026") |
+| `category:promotions` | one Inbox tab, yours included (`category:invoices`) |
+| `after:2026/03/01`, `before:2026/04/01` | mail from on or after a day, or before it |
+| `after:yesterday`, `after:monday`, `after:"last month"`, `after:march` | the same, in words: `today`, `yesterday`, a weekday (the latest one), `"last monday"`, `"this week"`, `"last week"`, `"this month"`, `"last month"`, `"this year"`, `"last year"`, a month (`march`, `"march 2025"`), or `"3 days ago"` |
+| `newer_than:2w`, `older_than:6m` | mail newer or older than an age: `h` hours, `d` days, `w` weeks, `m` months, `y` years |
+| `larger:5M`, `smaller:200K` | mail bigger or smaller than a size (roughly: the text plus the attachments) |
 
-Combine them, for example `from:anna has:attachment`. Press Esc to clear the search.
+Combine them, for example `from:anna has:attachment after:"last month"`. As in Gmail, `OR` holds its neighbours tighter than a space: `a b OR c` means a, and b or c. Anything NightPost doesn't understand, such as `before:soon`, is searched as ordinary words. Press Esc to clear the search.
 
 ## HTML email
 

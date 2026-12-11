@@ -23,7 +23,10 @@ nightpost (binary)
 ├── prefs.rs, onboarding.rs, avatars.rs, contacts.rs, attachments.rs, …
 └── uses nightpost-core
         ├── store/         SQLite: accounts, folders, mail, snoozes, pins, tabs (a file each);
-        │                  store/search.rs is the full-text search index (FTS5)
+        │                  store/search.rs is the full-text search index (FTS5), and
+        │                  store/search/filter.rs turns a parsed search into SQL for it
+        ├── search/        the search syntax (Gmail's): a parser to a query tree, shared by the app,
+        │                  MCP and the iPhone, and the tree as Gmail X-GM-RAW or IMAP SEARCH
         ├── engine.rs      IMAP sync, folders, drafts, sending and attachments
         ├── engine/actions.rs  read, star, move, undo and labels, each retried once if the server refuses with a passing fault
         ├── engine/gmail_labels.rs  which Gmail labels a sync asks about: those holding a message that changed, and all every half hour
