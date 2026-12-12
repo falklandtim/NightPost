@@ -39,13 +39,14 @@ impl Mail {
     /// Search every account's mail on the phone for `query` (the
     /// desktop's search words: `from:`, `is:unread`, "quoted phrases" …),
     /// best matches first. Leaves out Trash and Spam unless the query
-    /// names them (`in:trash`), as on the desktop. Empty matches nothing.
+    /// names them (`in:trash`), as on the desktop. Snoozed conversations
+    /// are found too, with when they wake. Empty matches nothing.
     pub fn search(&self, query: String, limit: u32) -> Result<Vec<ThreadRow>> {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
         let store = self.store()?;
-        Ok(store.threads(&MailboxView::Everything, query.trim(), limit as usize)?.into_iter().map(|t| thread_row(t, None)).collect())
+        Ok(store.search_threads(&MailboxView::Everything, query.trim(), limit as usize)?.into_iter().map(|(t, until)| thread_row(t, until.map(|d| d.timestamp()))).collect())
     }
 
     /// Ask every account's server about `query`, and download the matches

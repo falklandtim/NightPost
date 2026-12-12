@@ -78,10 +78,11 @@ impl NightPostApp {
 
     /// Show a search's rows: the local finds first, best first, then the
     /// servers' finds under their own heading.
-    fn show_search_rows(&mut self, found: Vec<ThreadSummary>) {
+    /// Snoozed conversations show when they wake, as in Snoozed.
+    fn show_search_rows(&mut self, found: crate::searcher::Rows) {
         let finds = &self.server.threads;
-        let (from_server, here): (Vec<ThreadSummary>, Vec<ThreadSummary>) = found.into_iter().partition(|t| finds.contains(&(t.account_id, t.thread_key.clone())));
-        let rows = here.into_iter().chain(from_server).map(|t| Row { t, snoozed_until: None }).collect();
+        let (from_server, here): (crate::searcher::Rows, crate::searcher::Rows) = found.into_iter().partition(|(t, _)| finds.contains(&(t.account_id, t.thread_key.clone())));
+        let rows = here.into_iter().chain(from_server).map(|(t, snoozed_until)| Row { t, snoozed_until }).collect();
         self.show_rows(rows);
         let finds = &self.server.threads;
         self.server.from = self.rows.iter().position(|r| finds.contains(&(r.t.account_id, r.t.thread_key.clone())));

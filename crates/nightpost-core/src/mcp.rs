@@ -431,7 +431,9 @@ impl Server {
         }
         let query = s("query");
         let view = if mailbox == "all" { MailboxView::Everything } else { self.view(&mailbox)? };
-        let threads = self.store.threads(&view, &query, limit)?;
+        // Words to look for find snoozed conversations too, as the app's
+        // search does; `thread_json` gives their `snoozed_until`.
+        let threads: Vec<ThreadSummary> = self.store.search_threads(&view, &query, limit)?.into_iter().map(|(t, _)| t).collect();
         let list: Vec<Value> = threads.iter().map(|t| self.thread_json(t)).collect::<Result<_>>()?;
         let mut out = json!({"mailbox": mailbox, "count": list.len(), "threads": list});
         if name == "search" {

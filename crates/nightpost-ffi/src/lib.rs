@@ -365,7 +365,8 @@ impl Mail {
                 return Ok(snoozed.into_iter().take(limit as usize).map(|(t, until)| thread_row(t, Some(until.timestamp()))).collect());
             }
         };
-        Ok(store.threads(&MailboxView::Unified(role), &query, limit as usize)?.into_iter().map(|t| thread_row(t, None)).collect())
+        // A search typed here finds snoozed conversations too.
+        Ok(store.search_threads(&MailboxView::Unified(role), &query, limit as usize)?.into_iter().map(|(t, until)| thread_row(t, until.map(|d| d.timestamp()))).collect())
     }
 
     /// The emails in a conversation, oldest first.

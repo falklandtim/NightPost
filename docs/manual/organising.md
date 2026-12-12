@@ -66,7 +66,7 @@ Snooze a conversation to hide it until later: press `b`, or click the clock in t
 - **Pick a date & time**, with a calendar;
 - or type a time, such as `3h`, `friday` or `2026-12-01 09:00`.
 
-The conversation leaves every list. At that time it comes back to the top of your Inbox, marked unread. **Snoozed** in the sidebar lists what's waiting; open one and snooze it again to change the time, or unsnooze it.
+The conversation leaves every list, though a search still finds it. At that time it comes back to the top of your Inbox, marked unread. **Snoozed** in the sidebar lists what's waiting; open one and snooze it again to change the time, or unsnooze it.
 
 Snoozes are kept on the mail server, so every computer running NightPost agrees. Your phone's mail app won't show snoozed mail in its Inbox either. See [Using NightPost on several computers](several-computers.md).
 

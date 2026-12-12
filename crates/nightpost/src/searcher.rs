@@ -23,12 +23,17 @@
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use nightpost_core::engine::{ServerFound, ServerSearch};
+use chrono::{DateTime, Utc};
 use nightpost_core::{MailboxView, Store, ThreadSummary};
 use std::path::PathBuf;
 use std::time::Instant;
 
 /// How many conversations a search lists, as the list does unsearched.
 const LIMIT: usize = 500;
+
+/// A search's conversations, best first, each with when it wakes if it's
+/// snoozed: a search finds snoozed mail too.
+pub type Rows = Vec<(ThreadSummary, Option<DateTime<Utc>>)>;
 
 struct Ask {
     generation: u64,
@@ -38,7 +43,7 @@ struct Ask {
 
 struct Found {
     generation: u64,
-    rows: Result<Vec<ThreadSummary>, String>,
+    rows: Result<Rows, String>,
 }
 
 /// The servers' answer to a search, from [`Searcher::take_server`].
@@ -159,7 +164,7 @@ impl Searcher {
 
     /// The newest search's answer, once it's ready; older ones are
     /// dropped. A search that failed gives the error, to log.
-    pub fn take(&mut self) -> Option<Result<Vec<ThreadSummary>, String>> {
+    pub fn take(&mut self) -> Option<Result<Rows, String>> {
         let mut out = None;
         while let Ok(found) = self.rx.try_recv() {
             if found.generation == self.latest {
@@ -182,7 +187,7 @@ fn run(db: PathBuf, rx: Receiver<Ask>, tx: Sender<Found>, ctx: eframe::egui::Con
             store = Store::open(&db).map_err(|e| log::warn!("search: couldn't open the database: {e:#}")).ok();
         }
         let rows = match &store {
-            Some(s) => s.threads(&ask.view, &ask.query, LIMIT).map_err(|e| format!("{e:#}")),
+            Some(s) => s.search_threads(&ask.view, &ask.query, LIMIT).map_err(|e| format!("{e:#}")),
             None => Err("the database couldn't be opened".into()),
         };
         if tx.send(Found { generation: ask.generation, rows }).is_err() {

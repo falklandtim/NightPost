@@ -175,3 +175,27 @@ fn a_server_answer_for_old_words_is_dropped() {
     assert!(h.state().server.from.is_none());
     assert!(!subjects(&h).iter().any(|s| s.contains("kickoff")), "{:?}", subjects(&h));
 }
+
+/// A snoozed conversation is out of the Inbox but still found by a
+/// search, its row showing when it wakes, as in Snoozed.
+#[test]
+fn search_finds_snoozed_mail_with_its_wake_time() {
+    let mut h = harness(theme::MOONLIT_LIGHT);
+    h.run_steps(3);
+    type_search(&mut h, "indexing");
+    wait_for_search(&mut h);
+    let t = h.state().rows[0].t.clone();
+    let wakes = Utc::now() + chrono::Duration::days(3);
+    h.state().store.snooze(t.account_id, &t.thread_key, wakes).unwrap();
+
+    type_search(&mut h, "");
+    h.state_mut().reload();
+    h.run_steps(1);
+    assert!(!h.state().rows.iter().any(|r| r.t.thread_key == t.thread_key), "out of the Inbox");
+
+    type_search(&mut h, "indexing");
+    wait_for_search(&mut h);
+    let row = h.state().rows.iter().find(|r| r.t.thread_key == t.thread_key).map(|r| r.snoozed_until);
+    assert_eq!(row.flatten().map(|d| d.timestamp()), Some(wakes.timestamp()), "found, with its wake time");
+    save(&mut h, "search-finds-snoozed");
+}

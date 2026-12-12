@@ -50,7 +50,7 @@ Your tabs and rules are kept on the mail server, so every computer running Night
 
 Click the search box at the top right, or press ⌘ F or `/`. Type words to find them in the subject, sender, To and Cc, text or attachment names. The best matches come first: a word in the subject counts for more than one in the text, and newer mail wins a tie. Under each result you see the part of the email that matched, with the matched words highlighted. The list updates as you type, a moment after you pause; on the iPhone too, without pressing Search.
 
-Words match from their start, so you can stop part way: `inv` finds "invoice", but `art` doesn't find "start". Capitals and accents don't matter: `cafe` finds "Café". Trash and Spam are left out unless you ask for them.
+Words match from their start, so you can stop part way: `inv` finds "invoice", but `art` doesn't find "start". Capitals and accents don't matter: `cafe` finds "Café". Trash and Spam are left out unless you ask for them. Snoozed conversations are found too: they show the clock and when they wake, as in **Snoozed**, and stay snoozed.
 
 The first time you open this version, NightPost adds your mail to its search index in the background; that takes a few seconds, and until then a search may miss some older mail.
 

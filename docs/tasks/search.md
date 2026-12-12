@@ -235,6 +235,12 @@ This is the biggest single fix, because today most of Tim's mail can't be found.
 - **Not yet**: the MCP `search` tool searches only local mail. It could call
   `engine::ServerSearch` behind a `server: true` option, since it downloads.
 
+**Snoozed mail is found, 2026-12-12.** Searches had left out snoozed conversations, as every
+list does, so Tim couldn't find a supplier's newest thread. `Store::search_threads` is the typed
+search: snoozed conversations are found, each with its wake time, shown on the row as in Snoozed
+(desktop, iPhone and MCP `search`). `Store::threads` still hides them, for the lists, Inbox tabs
+and tab labels.
+
 ### Phase 5: a search box that helps (app)
 
 - **Suggestions as you type**, Apple-Mail style: "Anna Smith" (from contacts) becomes a `from:`

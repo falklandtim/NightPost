@@ -39,8 +39,9 @@ impl Store {
 
     /// The SQL, its arguments and the search for [`Store::threads`]: every
     /// message in the view that matches, best first or newest first, one
-    /// row per folder copy.
-    fn list_query(&self, view: &MailboxView, query: &str) -> (String, Vec<Box<dyn rusqlite::ToSql>>, search::Search) {
+    /// row per folder copy. Snoozed conversations are left out unless
+    /// `with_snoozed`.
+    fn list_query(&self, view: &MailboxView, query: &str, with_snoozed: bool) -> (String, Vec<Box<dyn rusqlite::ToSql>>, search::Search) {
         let now = Utc::now().timestamp();
         let mut filter = String::new();
         let mut filter_args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
@@ -65,11 +66,13 @@ impl Store {
         sql.push_str(" WHERE 1=1 ");
         sql.push_str(&filter);
         args.extend(filter_args);
-        sql.push_str(
-            " AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.account_id=m.account_id
-                              AND s.thread_key=m.thread_key AND s.until > ?) ",
-        );
-        args.push(Box::new(now));
+        if !with_snoozed {
+            sql.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.account_id=m.account_id
+                                  AND s.thread_key=m.thread_key AND s.until > ?) ",
+            );
+            args.push(Box::new(now));
+        }
         if search.fts.is_some() {
             // Each conversation then takes the place of its best message.
             sql.push_str(&format!(" ORDER BY {} ASC, m.date DESC LIMIT 5000", search::RANK));
@@ -90,9 +93,31 @@ impl Store {
     ///   the matching part of its text as the preview; otherwise newest
     ///   first. Searching [`MailboxView::Everything`] leaves out Trash and
     ///   Spam, as Gmail does, unless the query says `in:trash` or `in:spam`.
-    /// * Snoozed threads are hidden everywhere except [`Store::snoozed_threads`].
+    /// * Snoozed threads are hidden: they're in [`Store::snoozed_threads`],
+    ///   and a search typed by someone finds them through
+    ///   [`Store::search_threads`].
     pub fn threads(&self, view: &MailboxView, query: &str, limit: usize) -> Result<Vec<ThreadSummary>> {
-        let (sql, args, search) = self.list_query(view, query);
+        self.thread_rows(view, query, limit, false)
+    }
+
+    /// A search someone typed: [`Store::threads`], but snoozed
+    /// conversations are found too, each with when it wakes (`None` if
+    /// it's awake). A snooze puts mail out of the way, not out of reach:
+    /// Gmail's search finds snoozed mail as well. With a blank `query`
+    /// it's the plain list, snoozed ones hidden.
+    pub fn search_threads(&self, view: &MailboxView, query: &str, limit: usize) -> Result<Vec<(ThreadSummary, Option<DateTime<Utc>>)>> {
+        let rows = self.thread_rows(view, query, limit, !query.trim().is_empty())?;
+        rows.into_iter()
+            .map(|t| {
+                let until = self.snoozed_until(t.account_id, &t.thread_key)?;
+                Ok((t, until))
+            })
+            .collect()
+    }
+
+    /// The rows for [`Store::threads`] and [`Store::search_threads`].
+    fn thread_rows(&self, view: &MailboxView, query: &str, limit: usize, with_snoozed: bool) -> Result<Vec<ThreadSummary>> {
+        let (sql, args, search) = self.list_query(view, query, with_snoozed);
         let mut st = self.conn.prepare(&sql)?;
         let params: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
         let mut rows = st.query(params.as_slice())?;

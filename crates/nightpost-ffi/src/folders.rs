@@ -118,11 +118,12 @@ impl Mail {
 
     /// The conversations in one folder, newest first with pinned ones on
     /// top. `query` uses the desktop's search words; empty shows them all.
+    /// A search finds snoozed conversations too, with when they wake.
     pub fn folder_threads(&self, folder_id: i64, query: String, limit: u32) -> Result<Vec<ThreadRow>> {
         let store = self.store()?;
         if store.folder(folder_id)?.is_none() {
             return Err(super::fail("that folder no longer exists"));
         }
-        Ok(store.threads(&MailboxView::Folder(folder_id), &query, limit as usize)?.into_iter().map(|t| thread_row(t, None)).collect())
+        Ok(store.search_threads(&MailboxView::Folder(folder_id), &query, limit as usize)?.into_iter().map(|(t, until)| thread_row(t, until.map(|d| d.timestamp()))).collect())
     }
 }

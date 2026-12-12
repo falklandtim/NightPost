@@ -344,3 +344,31 @@ fn searches_many_messages_quickly() {
     }
 }
 
+
+/// A search finds snoozed conversations and says when each wakes; the
+/// unsearched list (and `threads`) still hides them. Tim searched for a
+/// supplier's newest thread and couldn't find it because it was snoozed.
+#[test]
+fn search_finds_snoozed_conversations() {
+    let s = tmp();
+    let f = folder(&s, "Tests", FolderRole::Other);
+    mail(&s, f, 1, "Wombat calendars proof", "The wombat calendars are ready to print.", 2);
+    let t = s.threads(&MailboxView::Everything, "wombat", 10).unwrap().remove(0);
+    let wakes = Utc::now() + chrono::Duration::days(4);
+    s.snooze(t.account_id, &t.thread_key, wakes).unwrap();
+
+    let found = s.search_threads(&MailboxView::Everything, "wombat", 10).unwrap();
+    assert_eq!(found.len(), 1, "the snoozed conversation is found");
+    assert_eq!(found[0].0.thread_key, t.thread_key);
+    assert_eq!(found[0].1.map(|d| d.timestamp()), Some(wakes.timestamp()), "with its wake time");
+    // In its folder too, as a search typed there.
+    assert_eq!(s.search_threads(&MailboxView::Folder(f.1), "wombat", 10).unwrap().len(), 1);
+
+    // The lists themselves still hide it.
+    assert!(s.threads(&MailboxView::Everything, "wombat", 10).unwrap().is_empty());
+    assert!(!s.search_threads(&MailboxView::Folder(f.1), "", 10).unwrap().iter().any(|(r, _)| r.thread_key == t.thread_key));
+
+    // Awake, it's found with no wake time.
+    s.unsnooze(t.account_id, &t.thread_key).unwrap();
+    assert_eq!(s.search_threads(&MailboxView::Everything, "wombat", 10).unwrap()[0].1, None);
+}
