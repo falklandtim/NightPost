@@ -31,11 +31,20 @@ final class TopBarUITests: XCTestCase {
         XCTAssertTrue(allTab(app).waitForExistence(timeout: 10))
         pick(app, "Archive")
         XCTAssertTrue(allTab(app).waitForNonExistence(timeout: 5))
-        pick(app, "Inbox")
+        pick(app, "Unified Inbox")
         let all = allTab(app)
         XCTAssertTrue(all.waitForExistence(timeout: 5))
         sleep(2)
         assertUncovered(app, all)
+    }
+
+    /// With more than one account the Inbox gathers them all, so it's
+    /// called "Unified Inbox", as on the desktop.
+    func testInboxIsUnifiedWithSeveralAccounts() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Unified Inbox"].waitForExistence(timeout: 10))
     }
 
     private func allTab(_ app: XCUIApplication) -> XCUIElement {

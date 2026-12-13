@@ -104,7 +104,7 @@ struct InboxView: View {
                         if model.folder != nil { Task { await model.open(nil) } }
                     })) {
                         ForEach(Mailbox.shown, id: \.self) { m in
-                            Label(m.title, systemImage: m.icon).tag(Optional(m))
+                            Label(m.title(unified: model.unified), systemImage: m.icon).tag(Optional(m))
                         }
                     }
                     Divider()
@@ -404,9 +404,11 @@ extension Mailbox {
     /// The lists in the mailbox menu, in order.
     static let shown: [Mailbox] = [.inbox, .snoozed, .starred, .drafts, .sent, .archive, .trash]
 
-    var title: String {
+    /// The list's name. With more than one account the Inbox gathers them
+    /// all, so it's "Unified Inbox", as on the desktop.
+    func title(unified: Bool) -> String {
         switch self {
-        case .inbox: "Inbox"
+        case .inbox: unified ? "Unified Inbox" : "Inbox"
         case .starred: "Starred"
         case .drafts: "Drafts"
         case .sent: "Sent"

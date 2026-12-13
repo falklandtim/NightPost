@@ -342,7 +342,12 @@ final class MailModel {
 
     /// What the list is called: the folder's name, or the unified list's.
     var title: String {
-        folder?.name ?? mailbox.title
+        folder?.name ?? mailbox.title(unified: unified)
+    }
+
+    /// More than one account, so the Inbox list is a unified one.
+    var unified: Bool {
+        accounts.count > 1
     }
 
     func account(_ id: Int64) -> AccountInfo? {
