@@ -12,7 +12,7 @@ use crate::style::{self, Colors};
 use eframe::egui;
 use nightpost_core::inline_images::Pictures;
 use nightpost_core::{Message, MessageId};
-pub use nightpost_core::html_clean::{has_remote_content, tag_attr};
+pub use nightpost_core::html_clean::has_remote_content;
 
 /// Something the page asks of the app.
 #[derive(Debug, Clone, PartialEq, Eq)]

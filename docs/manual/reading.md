@@ -117,11 +117,11 @@ Right-click an attachment for **Save to Downloads** (it never overwrites a file 
 
 Beside each email you'll see one of:
 
-- **The person's photo,** from your Contacts. This is on the Mac only; the first time, macOS asks whether NightPost may use Contacts.
+- **The person's photo,** from your Contacts. On the Mac, the first time, macOS asks whether NightPost may use Contacts. On the iPhone, NightPost uses Contacts once you've allowed it, which it asks the first time you type an address; Linux has no Contacts to read.
 - **The company's logo,** when it publishes one, or its website's icon.
 - **A coloured letter,** otherwise.
 
-Logos are fetched only from the sender's own website, never from a lookup service that would learn who emails you. Addresses at Gmail, iCloud, Outlook and other mailbox providers never get a company logo. To turn pictures off, untick **Show sender photos and logos** in Preferences → Appearance.
+Logos are fetched only from the sender's own website, never from a lookup service that would learn who emails you. Addresses at Gmail, iCloud, Outlook and other mailbox providers never get a company logo. To turn pictures off, untick **Show sender photos and logos** in Preferences → Appearance, or on the iPhone in Settings.
 
 ## The original email
 

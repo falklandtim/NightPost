@@ -563,3 +563,13 @@ fn dark_mode_recolours_emails() {
         assert!(page.recolor_script.is_none() && page.html.contains("html{background:#fff;}"), "{bad:?} falls back to paper");
     }
 }
+
+/// The phone asks for senders' logos, but never for a made-up (demo) or
+/// personal address, so none of these touches the network.
+#[test]
+fn sender_logos_skip_demo_and_personal_addresses() {
+    let (mail, _) = demo();
+    for email in ["alex@northwind.demo", "friend@gmail.com", "me@icloud.com", "nobody", ""] {
+        assert_eq!(mail.sender_logo(email.into()), None, "{email}");
+    }
+}

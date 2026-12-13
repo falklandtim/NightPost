@@ -2,14 +2,42 @@
 
 import SwiftUI
 
-/// A sender's initials on a colour picked from their address, so the same
-/// person always gets the same colour.
+/// A sender's photo or logo (see `SenderPictures`), else their initials on
+/// a colour picked from their address, so the same person always gets the
+/// same colour.
 struct Avatar: View {
     let name: String
     let email: String
     var size: CGFloat = 40
+    @Environment(MailModel.self) private var model: MailModel?
+    @AppStorage(SenderPictures.enabledKey) private var enabled = true
+    @State private var picture: SenderPicture?
 
     var body: some View {
+        Group {
+            if enabled, let picture {
+                if picture.fill {
+                    Image(uiImage: picture.image).resizable().scaledToFill()
+                        .frame(width: size, height: size).clipShape(Circle())
+                } else {
+                    // Site icons sit on a white disc, as on the desktop.
+                    Circle().fill(.white)
+                        .overlay(Circle().strokeBorder(.black.opacity(0.07)))
+                        .overlay(Image(uiImage: picture.image).resizable().scaledToFit().padding(size * 0.2))
+                        .frame(width: size, height: size)
+                }
+            } else {
+                letter
+            }
+        }
+        .task(id: enabled ? email : "") {
+            picture = nil
+            guard enabled else { return }
+            picture = await SenderPictures.shared.picture(email, mail: model?.isDemo == true ? nil : model?.mail)
+        }
+    }
+
+    private var letter: some View {
         Circle()
             .fill(color)
             .frame(width: size, height: size)

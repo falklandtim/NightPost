@@ -22,6 +22,7 @@ pub mod parse;
 pub mod presets;
 pub mod quotes;
 pub mod search;
+pub mod sender_logo;
 pub mod slim_fetch;
 pub mod smtp;
 pub mod snooze;

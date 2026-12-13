@@ -29,12 +29,14 @@ mod compose;
 mod folders;
 mod google;
 mod organise;
+mod pictures;
 mod reader;
 mod search;
 pub use compose::{ComposeKind, ContactSuggestion, Draft};
 pub use folders::{FolderInfo, FolderKind};
 pub use google::GoogleSignIn;
 pub use organise::{Filing, InboxTab, MoveUndo};
+pub use pictures::SenderLogo;
 pub use reader::{EmailColours, InlineImage, MessagePage};
 pub use search::{ServerFinds, ThreadRef};
 

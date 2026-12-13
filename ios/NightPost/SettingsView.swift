@@ -37,6 +37,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.key) private var appearance: Appearance = .system
     @AppStorage(Appearance.darkEmailsKey) private var darkEmails = true
+    @AppStorage(SenderPictures.enabledKey) private var senderPictures = true
     @State private var adding = false
     @State private var removing: AccountInfo?
 
@@ -81,10 +82,11 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     Toggle("Match emails to dark mode", isOn: $darkEmails)
+                    Toggle("Show sender photos and logos", isOn: $senderPictures)
                 } header: {
                     Text("Appearance")
                 } footer: {
-                    Text("In dark mode, white emails turn dark with light text. Turn this off to read them on white paper.")
+                    Text("In dark mode, white emails turn dark with light text. Turn this off to read them on white paper. Photos come from your contacts; company logos from the sender's own website, never a lookup service.")
                 }
 
                 if model.isDemo {

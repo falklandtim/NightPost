@@ -246,7 +246,7 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = NightPost;
-				INFOPLIST_KEY_NSContactsUsageDescription = "NightPost suggests addresses from your contacts as you write. They stay on this iPhone.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "NightPost suggests addresses from your contacts as you write, and shows their photos beside their mail. They stay on this iPhone.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "NightPost attaches the photos you pick to your email.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -277,7 +277,7 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = NightPost;
-				INFOPLIST_KEY_NSContactsUsageDescription = "NightPost suggests addresses from your contacts as you write. They stay on this iPhone.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "NightPost suggests addresses from your contacts as you write, and shows their photos beside their mail. They stay on this iPhone.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "NightPost attaches the photos you pick to your email.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

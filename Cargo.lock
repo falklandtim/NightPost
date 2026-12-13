@@ -3937,6 +3937,7 @@ dependencies = [
  "log",
  "mail-parser",
  "native-tls",
+ "resvg",
  "rusqlite",
  "serde",
  "serde_json",
