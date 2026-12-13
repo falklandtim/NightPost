@@ -99,7 +99,7 @@ NightPost protects you while you read:
 - **Nothing in an email can run, or change NightPost.** Scripts and forms are blocked, and an email can't move you to a web page or change your settings.
 - **Links open in your web browser.**
 
-With a dark theme, emails are recoloured to match: pale backgrounds turn dark and dark text turns light. Pictures, buttons and coloured banners keep their look. To see emails on white as designed, turn off **Match emails to a dark theme** in Preferences → Appearance.
+With a dark theme, emails are recoloured to match: pale backgrounds turn dark and dark text turns light. Pictures, buttons and coloured banners keep their look. To see emails on white as designed, turn off **Match emails to a dark theme** in Preferences → Appearance. The iPhone does the same in dark mode; turn it off there in Settings → **Match emails to dark mode**.
 
 To see plain text instead, turn off **Show emails as designed (HTML)** in Preferences → Appearance.
 

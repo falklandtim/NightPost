@@ -36,8 +36,15 @@ impl Rgba {
         let c = |v: f32| v.round().clamp(0.0, 255.0) as u8;
         [c(self.r), c(self.g), c(self.b), (self.a.clamp(0.0, 1.0) * 255.0).round() as u8]
     }
+    /// A `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` colour; `None` for
+    /// anything else.
     pub fn hex(s: &str) -> Option<Self> {
         let h = s.strip_prefix('#')?;
+        // The digits are sliced by byte: a letter such as "é" would split
+        // mid-character and panic.
+        if !h.is_ascii() {
+            return None;
+        }
         let p = |i: usize, n: usize| u8::from_str_radix(&h[i..i + n], 16).ok().map(|v| v as f32);
         match h.len() {
             3 | 4 => {

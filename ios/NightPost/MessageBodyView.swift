@@ -7,17 +7,23 @@
 // content JavaScript off). Quoted earlier messages come folded in a
 // <details> (nightpost_core::quotes), which opens without any script. Links leave the page: web links open in Safari,
 // mailto: links open the composer. Pictures sent inside the email (cid:)
-// are fetched through the core.
+// are fetched through the core. In dark mode (unless "Match emails to dark
+// mode" is off) the email takes the card's colours, and the desktop's
+// recolouring script, from the core, darkens what the email sets itself.
 
 import SwiftUI
 import WebKit
 
 struct MessageBodyView: View {
     @Environment(MailModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(Appearance.darkEmailsKey) private var darkEmails = true
     let message: MessageInfo
     @State private var page: MessagePage?
     @State private var remote = false
     @State private var height: CGFloat = 80
+
+    private var dark: Bool { scheme == .dark && darkEmails }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -25,16 +31,40 @@ struct MessageBodyView: View {
                 if page.remoteHidden || !page.trackers.isEmpty {
                     PrivacyBanner(page: page) { remote = true }
                 }
-                HTMLView(model: model, html: page.html, messageId: message.id, height: $height)
+                HTMLView(model: model, html: page.html, recolor: page.recolorScript, messageId: message.id, height: $height)
+                    // A new web view when the colours change: its scripts are set when it's made.
+                    .id(page.recolorScript != nil)
                     .frame(height: height)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 60)
             }
         }
-        .task(id: remote) {
-            page = await model.messagePage(message.id, remote: remote)
+        .task(id: PageKey(remote: remote, dark: dark)) {
+            page = await model.messagePage(message.id, remote: remote, dark: dark ? Self.cardColours : nil)
         }
+    }
+
+    private struct PageKey: Equatable {
+        let remote: Bool
+        let dark: Bool
+    }
+
+    /// The conversation card's dark colours (`.background.secondary`, the
+    /// label colour, the link colour), for the core.
+    static var cardColours: EmailColours {
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        return EmailColours(background: UIColor.secondarySystemBackground.hex(dark), text: UIColor.label.hex(dark), link: UIColor.link.hex(dark))
+    }
+}
+
+extension UIColor {
+    /// `#rrggbb` as it looks with `traits`.
+    func hex(_ traits: UITraitCollection) -> String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let byte = { (v: CGFloat) in Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02x%02x%02x", byte(r), byte(g), byte(b))
     }
 }
 
@@ -79,6 +109,8 @@ private struct PrivacyBanner: View {
 struct HTMLView: UIViewRepresentable {
     let model: MailModel
     let html: String
+    /// The core's recolouring script, in dark mode.
+    let recolor: String?
     let messageId: Int64
     @Binding var height: CGFloat
 
@@ -94,12 +126,17 @@ struct HTMLView: UIViewRepresentable {
         // measure the email, and report when a quote is folded or unfolded.
         config.userContentController.addUserScript(WKUserScript(source: Self.foldScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         config.userContentController.add(FoldHeight(context.coordinator), contentWorld: .defaultClient, name: "fold")
+        if let recolor {
+            config.userContentController.addUserScript(WKUserScript(source: recolor, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.scrollView.isScrollEnabled = false
         web.scrollView.bounces = false
         web.isOpaque = false
-        web.backgroundColor = .white
+        // Behind the page while it loads: the card's colour in dark mode,
+        // so the email doesn't flash white.
+        web.backgroundColor = recolor == nil ? .white : .secondarySystemBackground
         context.coordinator.watch(web)
         web.loadHTMLString(html, baseURL: nil)
         context.coordinator.loaded = html

@@ -1,6 +1,7 @@
 // Reading a conversation, on the demo accounts only (`-demo`): newest
 // email first, as on the desktop, and earlier messages quoted under a
-// reply folded behind "•••", in HTML and in plain text.
+// reply folded behind "•••", in HTML and in plain text; in dark mode,
+// emails recoloured to match.
 
 import XCTest
 
@@ -89,6 +90,59 @@ final class ThreadUITests: XCTestCase {
         XCTAssertTrue(footer.waitForExistence(timeout: 10))
         XCTAssertTrue(wait(until: { footer.frame.maxY <= web.frame.maxY + 1 && footer.frame.minY > web.frame.minY }), "the footer is inside the card: \(footer.frame) in \(web.frame)")
         keep(app, "thread-newsletter")
+    }
+
+    /// In dark mode a white newsletter turns dark, with light text, as on
+    /// the desktop; with "Match emails to dark mode" off it stays on white
+    /// paper.
+    func testDarkModeRecoloursEmails() {
+        for (darkEmails, expectDark) in [("1", true), ("0", false)] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-demo", "-appearance", "dark", "-darkEmails", darkEmails]
+            app.launch()
+            XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 10))
+            let row = app.cells.containing(NSPredicate(format: "label CONTAINS 'November roast'")).firstMatch
+            for _ in 0..<5 where !row.isHittable { app.swipeUp() }
+            row.tap()
+            let web = app.webViews.firstMatch
+            XCTAssertTrue(web.links["Unsubscribe"].waitForExistence(timeout: 10))
+            // Give the recolouring a moment after the page loads.
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            let shot = app.screenshot()
+            keep(app, expectDark ? "thread-dark-email" : "thread-dark-paper")
+            let dark = darkShare(shot.image, in: web.frame)
+            if expectDark {
+                XCTAssertGreaterThan(dark, 0.7, "the email is dark: \(dark)")
+            } else {
+                XCTAssertLessThan(dark, 0.3, "the email is on white paper: \(dark)")
+            }
+            app.terminate()
+        }
+    }
+
+    /// How much of `frame` (in points) is dark in `image`, from a grid of
+    /// samples.
+    private func darkShare(_ image: UIImage, in frame: CGRect) -> Double {
+        guard let cg = image.cgImage else { return 0 }
+        let scale = CGFloat(cg.width) / image.size.width
+        let w = cg.width, h = cg.height
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        ctx?.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let visible = frame.intersection(CGRect(origin: .zero, size: image.size))
+        var dark = 0, all = 0
+        for i in 1..<20 {
+            for j in 1..<20 {
+                let x = Int((visible.minX + visible.width * CGFloat(i) / 20) * scale)
+                let y = Int((visible.minY + visible.height * CGFloat(j) / 20) * scale)
+                guard x >= 0, x < w, y >= 0, y < h else { continue }
+                let o = (y * w + x) * 4
+                let luma = 0.2126 * Double(pixels[o]) + 0.7152 * Double(pixels[o + 1]) + 0.0722 * Double(pixels[o + 2])
+                all += 1
+                if luma < 90 { dark += 1 }
+            }
+        }
+        return all == 0 ? 0 : Double(dark) / Double(all)
     }
 
     private func wait(until done: () -> Bool, timeout: TimeInterval = 5) -> Bool {

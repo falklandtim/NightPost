@@ -299,7 +299,7 @@ hr {{ border: 0; border-top: 1px solid {hair}; margin: 12px 0; }}
 .btn {{ text-decoration: none; color: {text}; border: 1px solid {border}; border-radius: 16px; padding: 5px 16px; font-size: 13px; background: {bg2}; }}
 .btn:hover {{ filter: brightness(0.96); }}
 </style></head><body>{body}
-<script nonce="{nonce}">var NP_DARK = {dark_js};{script}</script></body></html>"#,
+<script nonce="{nonce}">var NP_DARK = {dark_js};{recolor}{script}</script></body></html>"#,
         policy = escape(&policy),
         scheme = if dark { "dark" } else { "light" },
         bg = css(col.bg),
@@ -314,6 +314,7 @@ hr {{ border: 0; border-top: 1px solid {hair}; margin: 12px 0; }}
         star = css(col.star),
         nonce = page.nonce,
         dark_js = if recolor { format!("{{bg:{},text:{}}}", rgb_js(col.bg), rgb_js(col.text)) } else { "null".into() },
+        recolor = nightpost_core::email_dark::RECOLOR_JS,
         script = SCRIPT,
     )
 }
@@ -323,74 +324,11 @@ fn rgb_js(c: egui::Color32) -> String {
     format!("[{},{},{}]", c.r(), c.g(), c.b())
 }
 
-/// The page's only script: size each email frame to its content, and pass
-/// shortcut keys to the app (the web view has keyboard focus once clicked).
+/// The page's only script, after `recolor` ([`nightpost_core::email_dark::RECOLOR_JS`],
+/// run in each email's frame in a dark theme): size each email frame to its
+/// content, and pass shortcut keys to the app (the web view has keyboard
+/// focus once clicked).
 const SCRIPT: &str = r#"
-// Dark theme: recolour an email to match. The same rules, in Rust, recolour
-// emails drawn by Blitz (nightpost_core::email_dark): change both together.
-// Light backgrounds are darkened
-// and dark text lightened, keeping each colour's hue, so a white email
-// becomes the theme's background with light text, coloured bands and
-// buttons keep their colour, and anything already dark is left alone.
-// Pictures are untouched.
-function hsl(c) {
-  var r = c[0] / 255, g = c[1] / 255, b = c[2] / 255;
-  var mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, h = 0, s = 0;
-  if (mx !== mn) {
-    var d = mx - mn; s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
-    h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h /= 6;
-  }
-  return [h, s, l];
-}
-function css(h, s, l, a) {
-  return 'hsla(' + (h * 360).toFixed(1) + ',' + (s * 100).toFixed(1) + '%,' + (l * 100).toFixed(1) + '%,' + a + ')';
-}
-function parse(v) {
-  var m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(v || '');
-  return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null;
-}
-function recolor(d) {
-  if (!NP_DARK || !d || !d.body || d.npDark) return;
-  d.npDark = true;
-  var theme = hsl(NP_DARK.bg), bgL = theme[2], textL = hsl(NP_DARK.text)[2];
-  var els = [d.documentElement].concat(Array.prototype.slice.call(d.body.querySelectorAll('*')));
-  els.splice(1, 0, d.body);
-  // Read everything first, then write, so the page lays out once.
-  var todo = [];
-  els.forEach(function (el) {
-    if (/^(IMG|SVG|VIDEO|PICTURE|CANVAS)$/i.test(el.tagName)) return;
-    var cs = d.defaultView.getComputedStyle(el);
-    var bg = parse(cs.backgroundColor), fg = parse(cs.color), set = {};
-    var picture = cs.backgroundImage && cs.backgroundImage !== 'none';
-    if (bg && bg[3] > 0 && !picture) {
-      var b = hsl(bg);
-      // Light (L 0.5–1) maps onto theme background–mid grey; white is the theme's own.
-      var L = bgL + (1 - b[2]) * (0.5 - bgL) / 0.5;
-      // Near-white (white, cream, pale grey) becomes the theme's own
-      // background, a touch lighter the less white it was; paler colours
-      // keep their hue.
-      if (b[2] > 0.85) set.bg = css(theme[0], theme[1], L, bg[3]);
-      else if (b[2] > 0.5) set.bg = css(b[0], b[1] * 0.6, L, bg[3]);
-    }
-    if (fg && fg[3] > 0) {
-      var t = hsl(fg);
-      // Dark (L 0–0.5) maps onto theme text–mid grey; black is the theme's text.
-      if (t[2] < 0.5) set.fg = css(t[0], t[1], textL - t[2] * (textL - 0.6) / 0.5, fg[3]);
-    }
-    var bc = parse(cs.borderTopColor);
-    if (bc && bc[3] > 0 && parseFloat(cs.borderTopWidth) > 0) {
-      var k = hsl(bc);
-      if (k[2] > 0.6) set.border = css(k[0], k[1] * 0.8, bgL + (1 - k[2]) * (0.6 - bgL) / 0.4 + 0.08, bc[3]);
-    }
-    if (set.bg || set.fg || set.border) todo.push([el, set]);
-  });
-  todo.forEach(function (x) {
-    var st = x[0].style, set = x[1];
-    if (set.bg) st.setProperty('background-color', set.bg, 'important');
-    if (set.fg) st.setProperty('color', set.fg, 'important');
-    if (set.border) st.setProperty('border-color', set.border, 'important');
-  });
-}
 function fit(f) {
   try {
     var d = f.contentDocument; if (!d || !d.documentElement) return;

@@ -479,10 +479,11 @@ final class MailModel {
     // MARK: Reading
 
     /// An email's HTML page, or `nil` for plain text (or on error, shown).
-    func messagePage(_ id: Int64, remote: Bool) async -> MessagePage? {
+    /// `dark`: the card's colours, to recolour the email in dark mode.
+    func messagePage(_ id: Int64, remote: Bool, dark: EmailColours?) async -> MessagePage? {
         guard let mail else { return nil }
         do {
-            return try await background { try mail.messagePage(messageId: id, remoteImages: remote) }
+            return try await background { try mail.messagePage(messageId: id, remoteImages: remote, dark: dark) }
         } catch {
             show(error)
             return nil

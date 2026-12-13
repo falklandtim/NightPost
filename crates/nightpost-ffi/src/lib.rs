@@ -35,7 +35,7 @@ pub use compose::{ComposeKind, ContactSuggestion, Draft};
 pub use folders::{FolderInfo, FolderKind};
 pub use google::GoogleSignIn;
 pub use organise::{Filing, InboxTab, MoveUndo};
-pub use reader::{InlineImage, MessagePage};
+pub use reader::{EmailColours, InlineImage, MessagePage};
 pub use search::{ServerFinds, ThreadRef};
 
 /// What went wrong, in words to show the user.

@@ -28,12 +28,15 @@ enum Appearance: String, CaseIterable, Identifiable {
     }
 
     static let key = "appearance"
+    /// "Match emails to dark mode", on unless turned off (as on the desktop).
+    static let darkEmailsKey = "darkEmails"
 }
 
 struct SettingsView: View {
     @Environment(MailModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.key) private var appearance: Appearance = .system
+    @AppStorage(Appearance.darkEmailsKey) private var darkEmails = true
     @State private var adding = false
     @State private var removing: AccountInfo?
 
@@ -71,12 +74,17 @@ struct SettingsView: View {
                     NavigationLink { SwipeSettingsView() } label: { Label("Swipes", systemImage: "hand.draw") }
                 }
 
-                Section("Appearance") {
+                Section {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(Appearance.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    Toggle("Match emails to dark mode", isOn: $darkEmails)
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("In dark mode, white emails turn dark with light text. Turn this off to read them on white paper.")
                 }
 
                 if model.isDemo {

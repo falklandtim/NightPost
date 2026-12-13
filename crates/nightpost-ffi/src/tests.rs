@@ -272,14 +272,14 @@ fn draft(account_id: i64, to: &str, html: &str) -> Draft {
 fn html_email_gets_a_safe_page() {
     let (mail, _) = demo();
     let html = inbox(&mail).into_iter().flat_map(|r| message_ids(&mail, &r)).find(|m| m.has_html).expect("the demo has an HTML newsletter");
-    let page = mail.message_page(html.id, false).unwrap().unwrap();
+    let page = mail.message_page(html.id, false, None).unwrap().unwrap();
     assert!(page.html.contains("Content-Security-Policy") && page.html.contains("default-src 'none'"));
     assert!(page.html.contains("width=device-width") && page.html.contains("<base target=\"_top\">"));
-    let open = mail.message_page(html.id, true).unwrap().unwrap();
+    let open = mail.message_page(html.id, true, None).unwrap().unwrap();
     assert!(open.html.contains("img-src data: cid: https: http:") && !open.remote_hidden);
     let text = inbox(&mail).into_iter().flat_map(|r| message_ids(&mail, &r)).find(|m| !m.has_html).unwrap();
-    assert_eq!(mail.message_page(text.id, false).unwrap(), None, "plain text has no page");
-    assert!(mail.message_page(999_999, false).is_err());
+    assert_eq!(mail.message_page(text.id, false, None).unwrap(), None, "plain text has no page");
+    assert!(mail.message_page(999_999, false, None).is_err());
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn quoted_messages_are_folded_away() {
     let msgs = message_ids(&mail, &row);
     // Maya's reply, written in Gmail: what she wrote shows, the quote folds.
     let reply = msgs.iter().find(|m| m.has_html).expect("an HTML reply");
-    let page = mail.message_page(reply.id, false).unwrap().unwrap();
+    let page = mail.message_page(reply.id, false, None).unwrap().unwrap();
     let fold = page.html.find("<details class=\"nightpost-fold\">").expect("the quote is folded");
     assert!(page.html[..fold].contains("Already done"), "what she wrote is above the fold");
     assert!(page.html[fold..].contains("Should I book?"), "the quote is inside it");
@@ -306,7 +306,7 @@ fn quoted_messages_are_folded_away() {
 fn trackers_and_remote_pictures_are_held_back() {
     let raw = b"From: a@example.com\r\nTo: b@example.com\r\nSubject: Hi\r\nMessage-ID: <t1@example.com>\r\nContent-Type: text/html\r\n\r\n<p>Hi</p><img src=\"https://cdn.example.com/a.jpg\" width=600><img src=\"https://track.example.net/open.gif\" width=1 height=1>";
     let m = nightpost_core::parse::parse_message(raw, 1, 1, 1).unwrap();
-    let page = reader::page(&m, false).unwrap();
+    let page = reader::page(&m, false, None).unwrap();
     assert!(page.remote_hidden);
     assert_eq!(page.trackers, vec!["track.example.net".to_string()]);
     assert!(!page.html.contains("track.example.net"), "the pixel is gone");
@@ -534,4 +534,32 @@ fn search_asks_the_server_and_covers_all_mail() {
     // Asked again, nothing new comes down.
     assert!(mail.search_server("kickoff".into()).unwrap().threads.is_empty());
     assert!(mail.search(" ".into(), 50).unwrap().is_empty());
+}
+
+/// In dark mode an email takes the card's colours, with the script that
+/// recolours what the email sets itself; in light mode, white paper and no
+/// script. A colour the phone sends that isn't a colour is ignored, not a
+/// crash.
+#[test]
+fn dark_mode_recolours_emails() {
+    let (mail, _) = demo();
+    let html = inbox(&mail).into_iter().flat_map(|r| message_ids(&mail, &r)).find(|m| m.has_html).expect("the demo has an HTML newsletter");
+    let dark = EmailColours { background: "#1c1c1e".into(), text: "#ffffff".into(), link: "#0a84ff".into() };
+    let page = mail.message_page(html.id, false, Some(dark)).unwrap().unwrap();
+    assert!(page.html.contains("html{background:#1c1c1e;}") && page.html.contains("body{color:#ffffff;}"), "the card's colours");
+    assert!(page.html.contains("color-scheme:dark"));
+    assert!(!page.html.contains("html{background:#fff;}"), "no white paper");
+    let script = page.recolor_script.expect("a recolour script");
+    assert!(script.starts_with("var NP_DARK = {bg:[28,28,30],text:[255,255,255]};") && script.ends_with("recolor(document);"), "{}", &script[..80]);
+    // The folded quote's triangle stays hidden in the dark too.
+    assert!(page.html.contains("::-webkit-details-marker{display:none;}"));
+
+    let light = mail.message_page(html.id, false, None).unwrap().unwrap();
+    assert!(light.html.contains("html{background:#fff;}") && light.recolor_script.is_none());
+
+    for bad in ["", "white", "#12", "#ééé", "#aaaéa", "#1c1c1é"] {
+        let odd = EmailColours { background: bad.into(), text: "#fff".into(), link: "#0a84ff".into() };
+        let page = mail.message_page(html.id, false, Some(odd)).unwrap().unwrap();
+        assert!(page.recolor_script.is_none() && page.html.contains("html{background:#fff;}"), "{bad:?} falls back to paper");
+    }
 }
