@@ -43,17 +43,24 @@ extension Color {
     /// same in every theme.
     static let pinnedTint = Color(hex: "8b5cf6")
 
-    /// A pinned row's background, as strong as the desktop's: a pale wash,
+    /// A pinned row's background, as strong as the desktop's: a wash,
     /// deeper when the conversation has unread mail (pinned rows get no
-    /// other unread wash, so new mail would show only as the dot).
+    /// other unread wash, so new mail would show only as the dot). Tim
+    /// found the first, paler washes too hard to see.
     static func pinnedWash(dark: Bool, unread: Bool) -> Color {
         let strength: Double = switch (dark, unread) {
-        case (true, false): 0.08
-        case (false, false): 0.10
-        case (true, true): 0.18
-        case (false, true): 0.24
+        case (true, false): 0.20
+        case (false, false): 0.18
+        case (true, true): 0.38
+        case (false, true): 0.36
         }
         return pinnedTint.opacity(strength)
+    }
+
+    /// An unread row's background: a wash of the unread dot's colour, as
+    /// on the desktop, so new mail shows as more than the dot.
+    static func unreadWash(dark: Bool) -> Color {
+        Color.accentColor.opacity(dark ? 0.20 : 0.12)
     }
 
     /// `#rrggbb`, as the core stores account colours; grey if unreadable.

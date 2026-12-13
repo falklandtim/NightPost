@@ -741,11 +741,12 @@ pub(super) fn list_is_dark(col: &Colors) -> bool {
     (c.r() as u32 + c.g() as u32 + c.b() as u32) < 384
 }
 
-/// An unread row's background: the sidebar's highlight, lighter (full
-/// strength would look selected). A touch stronger on dark themes.
+/// An unread row's background: a wash of the unread dot's colour. It was
+/// the sidebar's highlight, which was too faint to see, and couldn't be
+/// made stronger: in Moonlit Dark it's the selected row's colour.
 pub(super) fn unread_wash(col: &Colors, hovered: bool) -> egui::Color32 {
-    let base = if list_is_dark(col) { 0.60 } else { 0.55 };
-    style::blend(col.sidebar_active, col.list, if hovered { base + 0.25 } else { base })
+    let base = if list_is_dark(col) { 0.16 } else { 0.18 };
+    style::blend(col.unread, col.list, if hovered { base + 0.05 } else { base })
 }
 
 /// The colour pinned rows are washed with, and their pin drawn in: a
@@ -758,10 +759,10 @@ pub(super) const PINNED_TINT: egui::Color32 = egui::Color32::from_rgb(0x8b, 0x5c
 /// this, new mail in a pinned conversation showed only as the small dot.
 pub(super) fn pinned_wash(col: &Colors, hovered: bool, unread: bool) -> egui::Color32 {
     let base = match (list_is_dark(col), unread) {
-        (true, false) => 0.08,
-        (false, false) => 0.10,
-        (true, true) => 0.18,
-        (false, true) => 0.24,
+        (true, false) => 0.20,
+        (false, false) => 0.18,
+        (true, true) => 0.38,
+        (false, true) => 0.36,
     };
     style::blend(PINNED_TINT, col.list, if hovered { base + 0.06 } else { base })
 }
@@ -794,9 +795,8 @@ pub(super) struct RowLook {
 
 /// A row's colours. A soft highlight (Moonlit) keeps the normal text
 /// colours; a strong one (most Mailspring themes) inverts them. Pinned rows
-/// get a pale wash of [`PINNED_TINT`] (deeper when unread), other unread
-/// ones a lighter wash of the sidebar's highlight (full strength would look
-/// like the selected row).
+/// get a wash of [`PINNED_TINT`] (deeper when unread), other unread ones
+/// a wash of the unread dot's colour.
 fn row_look(col: &Colors, selected: bool, hovered: bool, t: &ThreadSummary) -> RowLook {
     let soft = selected && col.p.list_focused.over(col.p.list).contrast(col.p.list) < 1.6;
     let (bg, fg, sub) = if selected && !soft {
@@ -891,4 +891,31 @@ fn wheel_delta(ctx: &egui::Context) -> egui::Vec2 {
             _ => acc,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How far a colour is from another, adding up the three channels.
+    fn away(a: egui::Color32, b: egui::Color32) -> i32 {
+        (0..3).map(|i| (a.to_array()[i] as i32 - b.to_array()[i] as i32).abs()).sum()
+    }
+
+    /// Pinned and unread rows stand out from read ones in every built-in
+    /// theme, light and dark: Tim found the old washes too faint to see.
+    /// Unread rows stay unlike the selected row.
+    #[test]
+    fn row_washes_are_easy_to_see() {
+        for t in nightpost_core::theme::discover() {
+            let col = Colors::new(t.palette());
+            let name = &t.id;
+            let list = col.list;
+            assert!(away(unread_wash(&col, false), list) >= 40, "{name}: unread rows {}", away(unread_wash(&col, false), list));
+            assert!(away(pinned_wash(&col, false, false), list) >= 40, "{name}: pinned rows {}", away(pinned_wash(&col, false, false), list));
+            assert!(away(pinned_wash(&col, false, true), list) >= 80, "{name}: unread pinned rows {}", away(pinned_wash(&col, false, true), list));
+            assert!(away(unread_wash(&col, false), col.list_focused) >= 15, "{name}: unread rows look selected: {:?} vs {:?}, dot {:?}", unread_wash(&col, false), col.list_focused, col.unread);
+            assert!(away(unread_wash(&col, true), unread_wash(&col, false)) > 0, "{name}: hovering shows");
+        }
+    }
 }

@@ -200,7 +200,15 @@ struct InboxView: View {
         .contextMenu {
             if !isDrafts { rowMenu(t) }
         }
-        .listRowBackground(t.pinned ? Color.pinnedWash(dark: colorScheme == .dark, unread: t.unread) : nil)
+        .listRowBackground(rowWash(t))
+    }
+
+    /// Pinned rows are violet (deeper when unread); other unread rows wear
+    /// the unread dot's colour; read rows, nothing.
+    private func rowWash(_ t: ThreadRow) -> Color? {
+        let dark = colorScheme == .dark
+        if t.pinned { return Color.pinnedWash(dark: dark, unread: t.unread) }
+        return t.unread ? Color.unreadWash(dark: dark) : nil
     }
 
     private func swipes(_ saved: String, _ d: SwipeSide, _ t: ThreadRow) -> some View {

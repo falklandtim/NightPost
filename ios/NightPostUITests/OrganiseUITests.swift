@@ -87,6 +87,52 @@ final class OrganiseUITests: XCTestCase {
         add(shot)
     }
 
+    /// Pinned and unread rows wear a wash strong enough to see, in light
+    /// and dark: at least a pinned row and an unread one stand out from
+    /// the list's background, and read rows don't.
+    func testPinnedAndUnreadRowsStandOut() {
+        for mode in ["light", "dark"] {
+            let app = launch(["-appearance", mode])
+            XCTAssertTrue(tab(app, "All").waitForExistence(timeout: 10))
+            let cell = app.cells.element(boundBy: 1)
+            cell.press(forDuration: 1)
+            app.buttons["Pin"].tap()
+            if app.buttons["Show pinned"].waitForExistence(timeout: 2) { app.buttons["Show pinned"].tap() }
+            XCTAssertTrue(app.buttons["Hide pinned"].waitForExistence(timeout: 5))
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            let shot = app.screenshot()
+            let attach = XCTAttachment(screenshot: shot)
+            attach.name = "row-washes-\(mode)"
+            attach.lifetime = .keepAlways
+            add(attach)
+            let background: [Double] = mode == "dark" ? [0, 0, 0] : [255, 255, 255]
+            var away: [Double] = []
+            for i in 1..<min(app.cells.count, 8) {
+                let f = app.cells.element(boundBy: i).frame
+                guard f.height > 30, f.maxY < shot.image.size.height else { continue }
+                if let p = pixel(shot.image, at: CGPoint(x: f.minX + 6, y: f.midY)) {
+                    away.append(zip(p, background).map { abs($0 - $1) }.reduce(0, +))
+                }
+            }
+            let washed = away.filter { $0 >= 40 }.count
+            XCTAssertGreaterThanOrEqual(washed, 2, "a pinned and an unread row stand out (\(mode)): \(away)")
+            XCTAssertTrue(away.contains { $0 < 12 }, "read rows stay plain (\(mode)): \(away)")
+            app.terminate()
+        }
+    }
+
+    /// The colour at `point` (in points) of `image`, as 0–255 RGB.
+    private func pixel(_ image: UIImage, at point: CGPoint) -> [Double]? {
+        guard let cg = image.cgImage else { return nil }
+        let scale = CGFloat(cg.width) / image.size.width
+        let x = Int(point.x * scale), y = Int(point.y * scale)
+        guard x >= 0, x < cg.width, y >= 0, y < cg.height else { return nil }
+        var px = [UInt8](repeating: 0, count: 4)
+        let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        ctx?.draw(cg, in: CGRect(x: -x, y: y - cg.height + 1, width: cg.width, height: cg.height))
+        return [Double(px[0]), Double(px[1]), Double(px[2])]
+    }
+
     /// Press and hold, Move or Label…, a new folder: the conversation goes
     /// into it, out of the Inbox.
     func testMoveToANewFolder() {
