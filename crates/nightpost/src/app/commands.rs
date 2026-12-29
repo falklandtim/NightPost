@@ -618,20 +618,38 @@ mod tests {
     }
 
     /// Every command runs without a panic, with nothing open, with a
-    /// conversation open, and with several selected.
+    /// conversation open, and with several selected. One app for each, put
+    /// back between commands: an app's threads and files outlast it, and
+    /// one per command and state used up Linux's 1,024 open files.
     #[test]
     fn every_command_runs() {
-        for command in SHORTCUTS.iter().map(|s| s.command).chain(menu_commands()) {
-            for state in ["nothing open", "one open", "several selected"] {
+        for state in ["nothing open", "one open", "several selected"] {
+            let mut h = harness(theme::MOONLIT_LIGHT);
+            for command in SHORTCUTS.iter().map(|s| s.command).chain(menu_commands()) {
                 // With one open it asks where to save, which waits for an answer.
                 if command == Command::SaveAs && state == "one open" {
                     continue;
                 }
-                let mut h = harness(theme::MOONLIT_LIGHT);
+                egui::Popup::close_all(&h.ctx);
+                let app = h.state_mut();
+                (app.prefs, app.setup, app.activity, app.show_keys) = (None, None, None, false);
+                app.composers.clear();
+                app.filter = ListFilter::All;
+                app.category = ALL_TAB;
+                app.set_selection(Selection::Unified(FolderRole::Inbox));
                 h.run_steps(2);
+                // Archive, Trash and Spam use the demo mail up.
+                if h.state().rows.len() < 2 {
+                    h = harness(theme::MOONLIT_LIGHT);
+                    h.run_steps(2);
+                }
+                let app = h.state_mut();
                 match state {
-                    "one open" => h.state_mut().select(0),
-                    "several selected" => h.state_mut().select_all(),
+                    "one open" => app.select(0),
+                    "several selected" => {
+                        app.marked = (0..2).filter_map(|i| app.row_key(i)).collect();
+                        app.marks_changed();
+                    }
                     _ => {}
                 }
                 let ctx = h.ctx.clone();

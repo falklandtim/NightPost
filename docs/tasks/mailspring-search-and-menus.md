@@ -1,7 +1,7 @@
 # What Mailspring teaches us: search, and a proper menu bar
 
-A plan, written 2026-12-19. Tim's decisions are at the end (2026-12-30). M1 to M4, S1 and S2 are built (M3 not yet
-run on Linux);
+A plan, written 2026-12-19. Tim's decisions are at the end (2026-12-30). M1 to M4, S1 and S2 are built (M3 run on
+Fedora KDE, not yet on Omarchy);
 the rest isn't yet.
 
 Read alongside `docs/tasks/search.md`, where phases 1 to 4 are already built.
