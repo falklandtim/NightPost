@@ -45,6 +45,8 @@ pub enum Cmd {
     DeleteDraft(DraftRef),
     /// Fetch a message's raw source for "Show original".
     ShowOriginal(Box<Message>),
+    /// Fetch a message's raw source and save it to this file, byte for byte.
+    SaveOriginal(Box<Message>, std::path::PathBuf),
     /// Fetch a message again for the pictures sent inside it (`cid:`), so
     /// the reading pane can show them.
     InlinePictures(Box<Message>),
@@ -136,7 +138,7 @@ impl Cmd {
             | Cmd::Unsnooze(a, ..)
             | Cmd::SyncPins(a) => Some(*a),
             Cmd::TabChange(_, moved) => moved.as_ref().map(|m| m.0),
-            Cmd::OpenDraft(m) | Cmd::ShowOriginal(m) | Cmd::InlinePictures(m) | Cmd::Attachment(m, ..) => Some(m.account_id),
+            Cmd::OpenDraft(m) | Cmd::ShowOriginal(m) | Cmd::SaveOriginal(m, _) | Cmd::InlinePictures(m) | Cmd::Attachment(m, ..) => Some(m.account_id),
             _ => None,
         }
     }
@@ -598,6 +600,13 @@ fn server_copy(store: &Store, m: &Message) -> anyhow::Result<Vec<u8>> {
     engine::fetch_raw(store, &account, m)
 }
 
+/// Save message `m` to `path` as the server has it, unchanged: some emails
+/// aren't UTF-8, so it never goes through text. Blocks on the network.
+fn save_original(store: &Store, m: &Message, path: &std::path::Path) -> anyhow::Result<()> {
+    let raw = server_copy(store, m)?;
+    Ok(std::fs::write(path, raw)?)
+}
+
 /// The pictures sent inside message `m` (`cid:`), fetched from the server.
 /// Failing only leaves a broken picture, so the caller shows no toast: the
 /// reading pane asks again the next time the email is opened.
@@ -838,6 +847,12 @@ fn run_action(db: &std::path::Path, cmd: Cmd, ev: &Sender<Event>, sync_tx: &Send
             Cmd::ShowOriginal(m) => {
                 let r = server_copy(&store, &m);
                 let _ = ev.send(Event::Original(m.subject.clone(), r.map(|raw| String::from_utf8_lossy(&raw).into_owned()).map_err(|e| format!("{e:#}"))));
+            }
+            Cmd::SaveOriginal(m, path) => {
+                let _ = ev.send(match save_original(&store, &m, &path) {
+                    Ok(()) => Event::Notice(format!("Saved {}", path.display())),
+                    Err(e) => Event::Error(format!("Couldn't save the email: {e:#}")),
+                });
             }
             Cmd::InlinePictures(m) => {
                 let _ = ev.send(Event::InlinePictures(m.id, inline_pictures(&store, &m).map_err(|e| format!("{e:#}"))));
@@ -1098,6 +1113,20 @@ fn sync_side_by_side(store: &Store, accounts: Vec<Account>, ev: &Sender<Event>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Save As with no email to be had says why, and leaves no empty file.
+    #[test]
+    fn a_failed_save_leaves_no_file() {
+        let dir = std::env::temp_dir();
+        let (db, eml) = (dir.join(format!("np-save-{}.db", std::process::id())), dir.join(format!("np-save-{}.eml", std::process::id())));
+        let _ = std::fs::remove_file(&db);
+        let store = Store::open(&db).unwrap();
+        nightpost_core::demo::seed(&store).unwrap();
+        let t = store.threads(&nightpost_core::MailboxView::Everything, "", 1).unwrap().remove(0);
+        let m = store.thread_messages(t.account_id, &t.thread_key).unwrap().remove(0);
+        assert!(save_original(&store, &m, &eml).is_err());
+        assert!(!eml.exists());
+    }
 
     #[test]
     fn same_conversation_runs_in_order() {

@@ -129,18 +129,6 @@ impl NightPostApp {
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
-            self.prefs = Some(Prefs::new(Tab::Appearance));
-        }
-        // ⌘W closes the frontmost panel window: Preferences, then Add Account.
-        // (Composers are their own windows and handle ⌘W themselves.)
-        if (self.prefs.is_some() || self.setup.is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W)) {
-            if self.prefs.is_some() {
-                self.prefs = None;
-            } else {
-                self.setup = None;
-            }
-        }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.multi() && !ctx.wants_keyboard_input() {
                 self.clear_marks();
@@ -155,13 +143,10 @@ impl NightPostApp {
                 }
             });
         }
-        // ⌘F: find (the search box), from anywhere.
-        if self.setup.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-            self.focus_search = true;
-        }
-        // ⌘⇧L: Sync activity.
-        if self.setup.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::L)) {
-            self.toggle_activity(None);
+        // ⌘F, ⌘⇧L, ⌘, and ⌘W work from anywhere, even while typing.
+        // (Composers are their own windows and handle ⌘W themselves.)
+        while let Some(command) = self.take_shortcut(ctx, true) {
+            self.run(ctx, command);
         }
         if self.activity.is_some() {
             return;
@@ -178,15 +163,20 @@ impl NightPostApp {
         if ctx.wants_keyboard_input() || self.setup.is_some() || self.new_tab.is_some() {
             return;
         }
-        // ⌘Z: undo the last action (text fields keep ⌘Z for their own undo).
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z)) {
-            self.undo_last();
+        // Only now, so text fields keep ⌘Z and ⌘A for themselves.
+        if let Some(command) = self.take_shortcut(ctx, false) {
+            self.run(ctx, command);
             return;
         }
-        // ⌘A: select every conversation in the list.
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
-            self.select_all();
-            return;
+        // ⌘1 to ⌘9: the Inbox's tabs, left to right.
+        let numbers = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        for (i, k) in numbers.into_iter().enumerate() {
+            if let Some(c) = self.tabs.get(i).map(|t| t.0) {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k)) {
+                    self.run(ctx, Command::InboxTab(c));
+                    return;
+                }
+            }
         }
         let text: String = ctx.input(|i| {
             i.events
@@ -197,63 +187,51 @@ impl NightPostApp {
                 })
                 .collect()
         });
-        let key = |k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command);
-        if let Some(t) = self.pending_g.take() {
-            if t.elapsed() < Duration::from_millis(1200) {
-                match text.as_str() {
-                    "i" => self.set_selection(Selection::Unified(FolderRole::Inbox)),
-                    "s" => self.set_selection(Selection::Unified(FolderRole::Starred)),
-                    "t" => self.set_selection(Selection::Unified(FolderRole::Sent)),
-                    "d" => self.set_selection(Selection::Unified(FolderRole::Drafts)),
-                    "z" => self.set_selection(Selection::Snoozed),
-                    _ => {}
-                }
-                return;
+        // After `g`, the next letter says where to go. Frames with nothing
+        // typed come between the two, so `g` stays until a letter or 1.2 s.
+        if self.pending_g.is_some_and(|t| t.elapsed() >= Duration::from_millis(1200)) {
+            self.pending_g = None;
+        }
+        if !text.is_empty() {
+            let after_g = self.pending_g.take().is_some();
+            if let Some(command) = command_typed(&text, after_g) {
+                self.run(ctx, command);
+            } else if text == "g" && !after_g {
+                self.pending_g = Some(Instant::now());
             }
         }
-        match text.as_str() {
-            "c" => self.compose_new(),
-            "r" => self.compose_reply(0),
-            "a" => self.compose_reply(1),
-            "f" => self.compose_reply(2),
-            "e" | "y" => self.act_move(FolderRole::Archive),
-            "#" => self.act_move(FolderRole::Trash),
-            "!" => self.act_move(FolderRole::Spam),
-            "s" => self.act_star(),
-            "u" => self.act_unread(),
-            "p" => self.act_pin(),
-            "v" | "l" => {
-                let gmail = self.current().and_then(|(a, _)| self.accounts.iter().find(|x| x.id == a)).is_some_and(|a| a.is_gmail());
-                let gmail = gmail || (self.multi() && self.targets_account().and_then(|a| self.accounts.iter().find(|x| x.id == a)).is_some_and(|a| a.is_gmail()));
-                if (self.open.is_some() || (self.multi() && self.targets_account().is_some())) && (text == "v" || gmail) {
-                    let id = if text == "v" { "picker_open_move" } else { "picker_open_label" };
-                    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new(id), true));
-                }
-            }
-            "b" | "h" => {
-                if self.open.is_some() || self.multi() {
-                    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("snooze_open"), true));
-                }
-            }
-            "j" => self.move_selection(1),
-            "k" => self.move_selection(-1),
-            "/" => self.focus_search = true,
-            "?" => self.show_keys = !self.show_keys,
-            "g" => self.pending_g = Some(Instant::now()),
-            _ => {}
+        // With a menu open, these keys belong to it (see `menu_keys`).
+        if egui::Popup::is_any_open(ctx) {
+            return;
         }
         let shift = ctx.input(|i| i.modifiers.shift);
-        // With a menu open, the arrows belong to it (see `menu_keys`).
-        let key = |k: Key| key(k) && !egui::Popup::is_any_open(ctx);
-        if key(Key::ArrowDown) {
-            if shift { self.extend_marks(1) } else { self.move_selection(1) }
+        for k in [Key::ArrowDown, Key::ArrowUp, Key::Delete, Key::Backspace] {
+            if !ctx.input(|i| i.key_pressed(k) && !i.modifiers.command) {
+                continue;
+            }
+            match (k, command_for(Press::Plain(k))) {
+                (Key::ArrowDown, _) if shift => self.extend_marks(1),
+                (Key::ArrowUp, _) if shift => self.extend_marks(-1),
+                (_, Some(command)) => self.run(ctx, command),
+                _ => {}
+            }
+            // Delete and Backspace together are one press, not two.
+            if matches!(k, Key::Delete | Key::Backspace) {
+                break;
+            }
         }
-        if key(Key::ArrowUp) {
-            if shift { self.extend_marks(-1) } else { self.move_selection(-1) }
-        }
-        if key(Key::Delete) || key(Key::Backspace) {
-            self.act_move(FolderRole::Trash);
-        }
+    }
+
+    /// The command whose ⌘ shortcut was just pressed, taking the press so
+    /// nothing else sees it: one that works `anywhere`, or one for the list.
+    fn take_shortcut(&self, ctx: &egui::Context, anywhere: bool) -> Option<Command> {
+        let pressed = |p: &Press| match p {
+            // egui lets ⌘F answer to ⌘⇧F; not where that's another command.
+            Press::Cmd(k) => ctx.input_mut(|i| !(i.modifiers.shift && has_shifted(*k)) && i.consume_key(egui::Modifiers::COMMAND, *k)),
+            Press::CmdShift(k) => ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, *k)),
+            _ => false,
+        };
+        SHORTCUTS.iter().filter(|s| s.command.anywhere() == anywhere && self.can(s.command)).find(|s| s.presses.iter().any(pressed)).map(|s| s.command)
     }
 
     pub(super) fn move_selection(&mut self, d: i64) {

@@ -115,18 +115,34 @@ impl NightPostApp {
             self.remove_tab(c);
         }
         if let Some(c) = tab {
-            self.category = c;
-            self.selected = None;
-            self.open = None;
-            self.clear_marks();
-            self.reload();
+            self.show_tab(c);
         }
         if let Some(f) = chosen {
-            self.filter = f;
-            self.selected = None;
-            self.open = None;
-            self.reload();
+            self.show_filter(f);
         }
+    }
+
+    /// Show one of the Inbox's tabs (a category, or [`ALL_TAB`]).
+    pub(super) fn show_tab(&mut self, c: u8) {
+        self.category = c;
+        self.selected = None;
+        self.open = None;
+        self.clear_marks();
+        self.reload();
+    }
+
+    /// Show only the conversations `f` lets through.
+    pub(super) fn show_filter(&mut self, f: ListFilter) {
+        self.filter = f;
+        self.selected = None;
+        self.open = None;
+        self.reload();
+    }
+
+    /// The newest sender in a conversation who isn't you, in lower case.
+    pub(super) fn other_sender(&self, t: &ThreadSummary) -> Option<String> {
+        let other = t.participants.iter().rev().find(|p| !p.email.is_empty() && !self.accounts.iter().any(|a| a.email.eq_ignore_ascii_case(&p.email)));
+        other.map(|p| p.email.to_lowercase())
     }
 
     pub(super) fn thread_list(&mut self, ctx: &egui::Context) {
@@ -418,10 +434,7 @@ impl NightPostApp {
             pick = Some(RowPick::SetUnread(t.account_id, t.thread_key.clone(), !t.unread));
         }
         ui.separator();
-        // The newest sender who isn't you.
-        let sender = t.participants.iter().rev().find(|p| !p.email.is_empty() && !self.accounts.iter().any(|a| a.email.eq_ignore_ascii_case(&p.email)));
-        if let Some(p) = sender {
-            let email = p.email.to_lowercase();
+        if let Some(email) = self.other_sender(t) {
             if ui.button(format!("All mail from {email}")).clicked() {
                 pick = Some(RowPick::ShowSender(email.clone()));
             }

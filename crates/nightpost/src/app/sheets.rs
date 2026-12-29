@@ -11,49 +11,7 @@ impl NightPostApp {
             return;
         }
         let col = self.colors.clone();
-        let cmd = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
-        let groups: [(&str, Vec<(String, &str)>); 4] = [
-            ("Write", vec![("c".into(), "New message"), ("r".into(), "Reply"), ("a".into(), "Reply all"), ("f".into(), "Forward")]),
-            (
-                "Act on a conversation",
-                vec![
-                    ("e".into(), "Done (archive)"),
-                    ("b".into(), "Snooze"),
-                    ("v".into(), "Move to folder"),
-                    ("l".into(), "Label (Gmail)"),
-                    ("p".into(), "Pin to top"),
-                    ("s".into(), "Star"),
-                    ("u".into(), "Mark read / unread"),
-                    ("# or Delete".into(), "Move to Trash"),
-                    ("!".into(), "Report spam"),
-                    (format!("{cmd}Z"), "Undo"),
-                ],
-            ),
-            (
-                "Get around",
-                vec![
-                    ("j  k".into(), "Next / previous"),
-                    ("↓  ↑".into(), "Next / previous"),
-                    ("Shift ↓  ↑".into(), "Select several"),
-                    (format!("{cmd}A"), "Select all"),
-                    (format!("{cmd}F  or  /"), "Search"),
-                    ("Esc".into(), "Clear the search"),
-                ],
-            ),
-            (
-                "Go to",
-                vec![
-                    ("g  i".into(), "Inbox"),
-                    ("g  s".into(), "Starred"),
-                    ("g  t".into(), "Sent"),
-                    ("g  d".into(), "Drafts"),
-                    ("g  z".into(), "Snoozed"),
-                    (format!("{cmd},"), "Preferences"),
-                    (format!("{cmd}Shift+L"), "Sync activity"),
-                    ("?".into(), "This list"),
-                ],
-            ),
-        ];
+        let groups = [("Write", Group::Write), ("Act on a conversation", Group::Act), ("Get around", Group::Around), ("Go to", Group::GoTo)];
         let r = egui::Modal::new(egui::Id::new("keys-sheet")).show(ctx, |ui| {
             ui.set_width(600.0);
             ui.horizontal(|ui| {
@@ -65,21 +23,24 @@ impl NightPostApp {
                 });
             });
             ui.add_space(8.0);
-            ui.columns(2, |cols| {
-                for (i, (title, keys)) in groups.iter().enumerate() {
-                    let ui = &mut cols[if i < 2 { 0 } else { 1 }];
-                    ui.label(RichText::new(*title).strong().color(col.text));
-                    ui.add_space(2.0);
-                    egui::Grid::new(("keys", i)).num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                        for (k, what) in keys {
-                            ui.label(RichText::new(k).monospace().color(col.accent));
-                            ui.label(RichText::new(*what).color(col.subtle));
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(10.0);
-                }
-                cols[1].label(RichText::new("In any menu, use the arrow keys to choose and Return to pick. In the Move and Label lists, type to find a folder first.").small().color(col.subtle));
+            // The list is taller than the smallest window.
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 120.0).max(200.0)).show(ui, |ui| {
+                ui.columns(2, |cols| {
+                    for (i, (title, group)) in groups.iter().enumerate() {
+                        let ui = &mut cols[if i < 2 { 0 } else { 1 }];
+                        ui.label(RichText::new(*title).strong().color(col.text));
+                        ui.add_space(2.0);
+                        egui::Grid::new(("keys", i)).num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                            for (k, what) in listed(*group) {
+                                ui.label(RichText::new(k).monospace().color(col.accent));
+                                ui.label(RichText::new(what).color(col.subtle));
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(10.0);
+                    }
+                    cols[1].label(RichText::new("In any menu, use the arrow keys to choose and Return to pick. In the Move and Label lists, type to find a folder first.").small().color(col.subtle));
+                });
             });
         });
         if r.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {

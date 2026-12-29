@@ -190,7 +190,6 @@ mod imp {
             return false;
         }
         events::set_ctx(ctx);
-        super::edit_menu::install();
         READY.set(true);
         true
     }
@@ -281,53 +280,6 @@ mod imp {
             }
         });
         out
-    }
-}
-
-/// macOS: an Edit menu, so ⌘C, ⌘V, ⌘X, ⌘A and ⌘Z work in web windows
-/// (WebKit takes them from menu items, which an egui app doesn't have).
-/// egui's own windows don't answer these menu actions, so the keys still
-/// reach egui there.
-#[cfg(target_os = "macos")]
-mod edit_menu {
-    use objc2::{sel, MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
-    use objc2_foundation::NSString;
-
-    pub(super) fn install() {
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let app = NSApplication::sharedApplication(mtm);
-        let main = match app.mainMenu() {
-            Some(m) => m,
-            None => {
-                let m = NSMenu::new(mtm);
-                app.setMainMenu(Some(&m));
-                m
-            }
-        };
-        let title = NSString::from_str("Edit");
-        if main.itemWithTitle(&title).is_some() {
-            return;
-        }
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
-        let item = |name: &str, action: objc2::runtime::Sel, key: &str| {
-            // SAFETY: standard responder actions with key equivalents.
-            unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(name), Some(action), &NSString::from_str(key)) }
-        };
-        for (name, action, key) in [
-            ("Undo", sel!(undo:), "z"),
-            ("Redo", sel!(redo:), "Z"),
-            ("Cut", sel!(cut:), "x"),
-            ("Copy", sel!(copy:), "c"),
-            ("Paste", sel!(paste:), "v"),
-            ("Select All", sel!(selectAll:), "a"),
-        ] {
-            menu.addItem(&item(name, action, key));
-        }
-        let top = NSMenuItem::new(mtm);
-        top.setTitle(&title);
-        top.setSubmenu(Some(&menu));
-        main.addItem(&top);
     }
 }
 

@@ -216,6 +216,19 @@ impl NightPostApp {
         self.marks_changed();
     }
 
+    /// Select the listed conversations that pass `test`; `what` says which
+    /// they are, if there are none.
+    pub(super) fn select_where(&mut self, what: &str, test: impl Fn(&ThreadSummary) -> bool) {
+        let found: Vec<_> = self.rows.iter().filter(|r| test(&r.t)).map(|r| (r.t.account_id, r.t.thread_key.clone())).collect();
+        if found.is_empty() {
+            self.toast(format!("Nothing here is {what}"), false);
+            return;
+        }
+        self.marked = found;
+        self.anchor = None;
+        self.marks_changed();
+    }
+
     pub(super) fn clear_marks(&mut self) {
         self.marked.clear();
     }
@@ -700,6 +713,16 @@ impl NightPostApp {
         let Some(m) = self.open.as_ref().and_then(|o| o.messages.last()).cloned() else { return };
         self.toast("Fetching the original…", false);
         self.worker.send(Cmd::ShowOriginal(Box::new(m)));
+    }
+
+    /// Save As: ask where, then fetch the newest message's raw source and
+    /// save it there exactly as the server has it.
+    pub(super) fn save_original_as(&mut self) {
+        let Some(m) = self.open.as_ref().and_then(|o| o.messages.last()).cloned() else { return };
+        let name = format!("{}.eml", nightpost_core::engine::safe_filename(&m.subject));
+        if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
+            self.worker.send(Cmd::SaveOriginal(Box::new(m), path));
+        }
     }
 
     /// Open a saved draft in a composer (its attachments are fetched first).

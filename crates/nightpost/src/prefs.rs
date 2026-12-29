@@ -691,11 +691,23 @@ fn mcp(ui: &mut egui::Ui, col: &Colors) {
 }
 
 fn shortcuts(ui: &mut egui::Ui, col: &Colors) {
+    use crate::app::{listed, Group};
     egui::Grid::new("keys").num_columns(2).striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
-        for (k, d) in crate::app::SHORTCUTS {
-            ui.label(RichText::new(*k).monospace().strong());
-            ui.label(RichText::new(*d).color(col.subtle));
+        for (title, group) in [
+            ("Write", Group::Write),
+            ("Act on a conversation", Group::Act),
+            ("Get around", Group::Around),
+            ("Go to", Group::GoTo),
+            ("With the mouse", Group::Mouse),
+            ("In the message window", Group::Composer),
+        ] {
+            ui.label(RichText::new(title).strong().color(col.text));
             ui.end_row();
+            for (k, d) in listed(group) {
+                ui.label(RichText::new(k).monospace().strong());
+                ui.label(RichText::new(d).color(col.subtle));
+                ui.end_row();
+            }
         }
     });
 }

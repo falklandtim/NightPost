@@ -11,6 +11,9 @@
 //! - `toolbar`: the toolbar and its pop-ups
 //! - `sheets`: dialogs, sheets and the other windows
 //! - `actions`: what each command does (archive, move, pin, undo…)
+//! - `commands`: the list of commands, their keys, and when each can act
+//! - `mac_menu`: the Mac's menu bar
+//! - `menubar`: the same menus behind Linux's ☰ button
 //! - `input`: keyboard shortcuts and events from the worker threads
 //!
 //! The UI thread never waits on the network: actions change the local
@@ -36,8 +39,12 @@ mod actions;
 mod blitz_body;
 mod blitz_dark;
 mod blitz_net;
+mod commands;
 mod input;
 mod list;
+mod menubar;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 #[cfg(target_os = "linux")]
 mod momentum;
 mod reader;
@@ -48,6 +55,8 @@ mod sidebar;
 mod swipe;
 mod toolbar;
 
+pub(crate) use commands::{listed, Group};
+use commands::{command_for, command_typed, has_shifted, Command, Press, SHORTCUTS};
 use swipe::{Swipe, SwipePhase};
 use input::*;
 use reader::*;
@@ -56,39 +65,6 @@ use sidebar::*;
 
 /// The Sync activity shortcut, as menus show it.
 const ACTIVITY_KEY: &str = if cfg!(target_os = "macos") { "⌘⇧L" } else { "Ctrl+Shift+L" };
-
-pub const SHORTCUTS: &[(&str, &str)] = &[
-    ("c", "Compose new message"),
-    ("r", "Reply"),
-    ("a", "Reply all"),
-    ("f", "Forward"),
-    ("e", "Archive"),
-    ("#  /  Delete", "Move to trash"),
-    ("!", "Report spam"),
-    ("b  /  h", "Snooze"),
-    ("s", "Star / unstar"),
-    ("u", "Mark unread"),
-    ("p", "Pin to top / unpin"),
-    ("v", "Move to folder… (type, ↑ ↓, Return)"),
-    ("l", "Label… (Gmail; type, ↑ ↓, Return)"),
-    ("j  /  ↓", "Next conversation"),
-    ("k  /  ↑", "Previous conversation"),
-    ("⌘ click", "Add to / remove from the selection"),
-    ("Shift click", "Select a range"),
-    ("Shift ↓  /  Shift ↑", "Extend the selection"),
-    ("⌘ A", "Select every conversation in the list"),
-    ("⌘ F  /  /", "Search"),
-    ("g i  ·  g s  ·  g t  ·  g d  ·  g z", "Go to Inbox, Starred, Sent, Drafts, Snoozed"),
-    ("?", "Show the keyboard shortcuts"),
-    ("⌘ Shift L", "Sync activity: is each account connected, and what happened"),
-    ("↑ ↓  ·  Return  ·  Esc", "In a menu: choose, pick (or open a submenu), close"),
-    ("⌘ Z", "Undo (send, move, archive, trash, label, snooze, pin…)"),
-    ("⌘ S", "Save draft (in composer)"),
-    ("⌘ ,", "Preferences"),
-    ("⌘ W", "Close composer / Preferences"),
-    ("⌘ ↩", "Send (in composer)"),
-    ("Esc", "Close / clear search / clear the selection"),
-];
 
 /// The Sync activity window: which account it shows (None: all), whether
 /// only problems, and the entries last read.
@@ -363,6 +339,10 @@ pub struct NightPostApp {
     last_reload: Instant,
     filter: ListFilter,
     show_sidebar: bool,
+    /// Show the ☰ button: Linux, which has no menu bar.
+    menu_button: bool,
+    /// Chosen from it, and done when the menu has closed.
+    menu_choice: Option<menubar::Choice>,
     /// Right edges of the sidebar and thread list last frame, so the toolbar
     /// can line its sections up with the columns below.
     sidebar_right: f32,
@@ -461,6 +441,7 @@ const ENGINE_KEY: &str = "nightpost.email_engine";
 /// Parent folders opened in the sidebar (`<account id>\t<path>` per line).
 const OPEN_FOLDERS_KEY: &str = "nightpost.open_folders";
 const COLLAPSED_ACCOUNTS_KEY: &str = "nightpost.collapsed_accounts";
+const SIDEBAR_KEY: &str = "nightpost.sidebar";
 
 impl NightPostApp {
     pub fn new(cc: &eframe::CreationContext<'_>, store: Store, demo: bool) -> Self {
@@ -477,6 +458,11 @@ impl NightPostApp {
         // Formatted composer windows (WebKit / WebKitGTK); without them the
         // composer stays in egui.
         crate::web_host::init(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        mac_menu::install(&cc.egui_ctx);
+        if let Some(s) = get(SIDEBAR_KEY) {
+            app.show_sidebar = s != "0";
+        }
         if let Some(h) = get(HTML_KEY) {
             app.html_email = h != "0";
         }
@@ -580,6 +566,8 @@ impl NightPostApp {
             list_right: 620.0,
             list_top: 0.0,
             titlebar_inset: 0.0,
+            menu_button: cfg!(target_os = "linux"),
+            menu_choice: None,
             list_settings: ListSettings::default(),
             hidden_pinned: 0,
             mail_view: None,
@@ -953,6 +941,7 @@ impl eframe::App for NightPostApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(THEME_KEY, self.theme_id.clone());
         storage.set_string(LIST_KEY, self.list_settings.encode());
+        storage.set_string(SIDEBAR_KEY, if self.show_sidebar { "1" } else { "0" }.into());
         storage.set_string(HTML_KEY, if self.html_email { "1" } else { "0" }.into());
         storage.set_string(IMAGES_KEY, if self.load_images { "load" } else { "ask" }.into());
         storage.set_string(DARK_EMAILS_KEY, if self.dark_emails { "1" } else { "0" }.into());
@@ -969,6 +958,8 @@ impl NightPostApp {
     pub fn frame(&mut self, ctx: &egui::Context) {
         self.follow_system_theme(ctx);
         self.handle_events();
+        #[cfg(target_os = "macos")]
+        self.menu_bar(ctx);
         self.poll_search(ctx);
         if !self.pending_sends.is_empty() {
             self.flush_sends(false);
@@ -1002,6 +993,7 @@ impl NightPostApp {
         self.refresh_health();
         menu_keys(ctx);
         self.handle_keys(ctx);
+        self.menu_chosen(ctx);
         self.toolbar(ctx);
         self.sidebar(ctx);
         self.thread_list(ctx);

@@ -16,6 +16,8 @@ pub enum Icon {
     Pin,
     PinFilled,
     More,
+    /// ☰
+    Menu,
     Search,
     Sidebar,
     Gear,
@@ -111,6 +113,11 @@ pub fn paint(p: &egui::Painter, center: Pos2, size: f32, icon: Icon, color: Colo
             ring(0.85);
             for x in [-0.4, 0.0, 0.4] {
                 p.circle_filled(pt(x, 0.0), w * 0.8, color);
+            }
+        }
+        Icon::Menu => {
+            for y in [-0.5, 0.0, 0.5] {
+                line(vec![pt(-0.75, y), pt(0.75, y)]);
             }
         }
         Icon::Search => {

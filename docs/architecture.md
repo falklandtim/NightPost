@@ -133,7 +133,10 @@ Older copies of NightPost ignore fields they don't know, and may rewrite the sta
 | `app/toolbar.rs` | The toolbar and its pop-ups (Move, Label, More, Snooze calendar) |
 | `app/sheets.rs` | Dialogs and other windows: shortcuts, Sync activity, folders, new tab, Show original, composers, preferences |
 | `app/actions.rs` | What each command does, multi-select, undo, Undo Send |
-| `app/input.rs` | Keyboard shortcuts and worker events |
+| `app/commands.rs` | The list of commands: each one's keys and name, whether it can act now, and running it. The `?` sheet and Preferences → Shortcuts are drawn from it, and `MENUS` arranges the same commands into menus |
+| `app/mac_menu.rs` | The Mac's menu bar, built from `MENUS`. Choices wait in a queue for the next frame; each frame leaves the names, ticks and greying AppKit asks for. Cut, Copy and Paste go to whatever has the keyboard, which WebKit's windows need |
+| `app/menubar.rs` | Linux's ☰ button: the same `MENUS`, drawn by egui. A choice runs once the menu has closed, so it can open a pop-up |
+| `app/input.rs` | Turns key presses into commands, and handles worker events |
 | `app/ui_tests.rs` | Offscreen UI tests with the demo accounts |
 
 Colours come from the theme (`style::Colors`, built from a Mailspring-style palette in `nightpost-core/src/theme.rs`); nothing is hard-coded.

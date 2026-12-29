@@ -1,6 +1,7 @@
 //! The toolbar across the top, its pop-ups (Move, Label, More, Snooze) and
 //! the snooze calendar.
 
+use super::menubar::MENU_BUTTON_W;
 use super::*;
 
 impl NightPostApp {
@@ -39,27 +40,7 @@ impl NightPostApp {
                 p.hline(full.x_range(), bottom - 0.5, egui::Stroke::new(1.0_f32, col.border));
                 let section = |l: f32, r: f32| egui::Rect::from_min_max(egui::pos2(l, top), egui::pos2(r.max(l), bottom));
 
-                // Brand: the owl and the name, after the traffic lights.
-                let logo_x = self.titlebar_inset + if self.titlebar_inset > 0.0 { 4.0 } else { 18.0 };
-                let logo = egui::Rect::from_center_size(egui::pos2(logo_x + 15.0, full.center().y), egui::vec2(30.0, 30.0));
-                egui::Image::new(egui::include_image!("../../assets/logo-128.png")).corner_radius(8).paint_at(ui, logo);
-                if col.p.dark {
-                    p.rect_stroke(logo, 8.0, egui::Stroke::new(1.0_f32, col.border), egui::StrokeKind::Inside);
-                }
-                let toggle_w = 32.0;
-                let a_right = if self.show_sidebar { self.sidebar_right.max(logo.right() + toggle_w + 16.0) } else { logo.right() + toggle_w + 20.0 };
-                let toggle_x = a_right - toggle_w - 10.0;
-                let name_font = egui::FontId::proportional(19.0);
-                let name_w = p.layout_no_wrap("NightPost".into(), name_font.clone(), col.heading).size().x;
-                if self.show_sidebar && logo.right() + 10.0 + name_w + 4.0 < toggle_x {
-                    style::bold_line(&p, egui::pos2(logo.right() + 10.0, full.center().y - 11.0), "NightPost", name_font, col.heading, name_w + 2.0);
-                }
-                ui.scope_builder(egui::UiBuilder::new().max_rect(section(toggle_x, toggle_x + toggle_w)).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                    let fg = style::blend(col.toolbar_text, col.toolbar, 0.7);
-                    if icons::bare(ui, Icon::Sidebar, if self.show_sidebar { "Hide sidebar" } else { "Show sidebar" }, fg, col.toolbar).clicked() {
-                        self.show_sidebar = !self.show_sidebar;
-                    }
-                });
+                let a_right = self.brand(ui, full, &col);
 
                 // Actions, then search on the right.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(section(a_right + 14.0, full.right() - 16.0)).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
@@ -124,6 +105,39 @@ impl NightPostApp {
                     });
                 });
             });
+    }
+
+    /// The toolbar's left end, over the sidebar: ☰ on Linux, the owl and the
+    /// name (after the Mac's traffic lights), and the sidebar button.
+    /// Returns where it ends.
+    fn brand(&mut self, ui: &mut egui::Ui, full: egui::Rect, col: &Colors) -> f32 {
+        let p = ui.painter().clone();
+        let section = |l: f32, r: f32| egui::Rect::from_min_max(egui::pos2(l, full.top()), egui::pos2(r.max(l), full.bottom()));
+        let mut logo_x = self.titlebar_inset + if self.titlebar_inset > 0.0 { 4.0 } else { 18.0 };
+        if self.menu_button {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(section(logo_x - 8.0, logo_x + 20.0)).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| self.menu_button(ui, col));
+            logo_x += MENU_BUTTON_W - 8.0;
+        }
+        let logo = egui::Rect::from_center_size(egui::pos2(logo_x + 15.0, full.center().y), egui::vec2(30.0, 30.0));
+        egui::Image::new(egui::include_image!("../../assets/logo-128.png")).corner_radius(8).paint_at(ui, logo);
+        if col.p.dark {
+            p.rect_stroke(logo, 8.0, egui::Stroke::new(1.0_f32, col.border), egui::StrokeKind::Inside);
+        }
+        let toggle_w = 32.0;
+        let a_right = if self.show_sidebar { self.sidebar_right.max(logo.right() + toggle_w + 16.0) } else { logo.right() + toggle_w + 20.0 };
+        let toggle_x = a_right - toggle_w - 10.0;
+        let name_font = egui::FontId::proportional(19.0);
+        let name_w = p.layout_no_wrap("NightPost".into(), name_font.clone(), col.heading).size().x;
+        if self.show_sidebar && logo.right() + 10.0 + name_w + 4.0 < toggle_x {
+            style::bold_line(&p, egui::pos2(logo.right() + 10.0, full.center().y - 11.0), "NightPost", name_font, col.heading, name_w + 2.0);
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(section(toggle_x, toggle_x + toggle_w)).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            let fg = style::blend(col.toolbar_text, col.toolbar, 0.7);
+            if icons::bare(ui, Icon::Sidebar, if self.show_sidebar { "Hide sidebar" } else { "Show sidebar" }, fg, col.toolbar).clicked() {
+                self.show_sidebar = !self.show_sidebar;
+            }
+        });
+        a_right
     }
 
     /// The folder being viewed, if it belongs to `account` (so a move only
