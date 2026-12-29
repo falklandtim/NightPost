@@ -248,9 +248,74 @@ fn strip_links(s: &str) -> String {
 
 /// Readable text from email HTML. Email layouts are built from tables, so
 /// they're read as plain lines (raw mode), never drawn with box borders
-/// that previews would show as rows of ─ and │.
+/// that previews would show as rows of ─ and │. Bold and italic words get
+/// no `**` or `*` marks: this is also the plain-text copy of sent mail.
 pub fn html_to_text(html: &str) -> String {
-    html2text::config::plain().raw_mode(true).string_from_read(html.as_bytes(), 100).unwrap_or_else(|_| html.to_string())
+    match html2text::config::plain_no_decorate().link_footnotes(true).raw_mode(true).string_from_read(html.as_bytes(), 100) {
+        Ok(text) => readable_footnotes(&text),
+        Err(_) => html.to_string(),
+    }
+}
+
+/// Put the addresses in html2text's link footnotes (`[1]: https://…`, at
+/// the end of its text) back as they were. It percent-escapes them, so
+/// that a link can't carry terminal codes (RUSTSEC-2026-0736), but it
+/// escapes `?`, `&`, `=` and `%` too, which breaks the link, and it wraps
+/// long ones. Control characters stay escaped.
+fn readable_footnotes(text: &str) -> String {
+    let start = if text.starts_with("[1]: ") { Some(0) } else { text.rfind("\n[1]: ").map(|i| i + 1) };
+    let Some(start) = start else { return text.to_string() };
+    let mut links: Vec<String> = Vec::new();
+    for line in text[start..].lines() {
+        let next = format!("[{}]:", links.len() + 1);
+        let part = match line.strip_prefix(&next) {
+            Some(link) => {
+                links.push(String::new());
+                link.trim_start()
+            }
+            None => line,
+        };
+        // Anything html2text wouldn't write means the email's own words
+        // look like a footnote: leave them alone.
+        let escaped = |b: u8| b.is_ascii_alphanumeric() || b"_-.~:/%".contains(&b);
+        match links.last_mut() {
+            Some(link) if part.bytes().all(escaped) => link.push_str(part),
+            _ => return text.to_string(),
+        }
+    }
+    let mut out = text[..start].to_string();
+    for (i, link) in links.iter().enumerate() {
+        out.push_str(&format!("[{}]: {}\n", i + 1, unescape_link(link)));
+    }
+    out
+}
+
+/// Undo percent-escaping once, except for control characters.
+fn unescape_link(link: &str) -> String {
+    let mut bytes = Vec::with_capacity(link.len());
+    let mut rest = link.as_bytes();
+    while let Some((&b, after)) = rest.split_first() {
+        let hex = |i: usize| after.get(i).and_then(|c| (*c as char).to_digit(16));
+        match (b, hex(0), hex(1)) {
+            (b'%', Some(hi), Some(lo)) => {
+                bytes.push((hi * 16 + lo) as u8);
+                rest = after.get(2..).unwrap_or_default();
+            }
+            _ => {
+                bytes.push(b);
+                rest = after;
+            }
+        }
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for c in String::from_utf8_lossy(&bytes).chars() {
+        if c.is_control() {
+            c.to_string().bytes().for_each(|b| out.push_str(&format!("%{b:02X}")));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Text made by older versions, which drew table borders.
@@ -486,6 +551,35 @@ mod tests {
         let snip = make_snippet(&text);
         assert!(snip.starts_with("Kia ora, Your latest rates notice is attached. If you have any questions, contact us."), "{snip}");
         assert_eq!(strip_footnote_refs("see [docs][12] and [ [Pay Now] ][3] now [x] a][b"), "see docs and  now [x] a][b");
+    }
+
+    #[test]
+    fn links_in_text_keep_their_addresses() {
+        let long = format!("https://x.example/{}?q=caf\u{e9}%20au&b=[1]", "path/".repeat(40));
+        let html = format!("<p><a href='https://x.example/?a=1&amp;b=2#c'>One</a> <a href='{long}'>Two</a> <a href='https://x.example/\u{1b}[31mred'>Three</a></p>");
+        let text = html_to_text(&html);
+        assert!(text.ends_with(&format!("\n[1]: https://x.example/?a=1&b=2#c\n[2]: {long}\n[3]: https://x.example/%1B[31mred\n")), "{text}");
+        // An email's own words that look like footnotes.
+        for own in ["<p>Notes</p><p>[1]: see 50%25 off</p>", "<p>Notes</p><p>[1]: a</p><p>[1]: b c</p>"] {
+            let text = html_to_text(own);
+            assert!(text.contains("[1]: see 50%25 off") || text.contains("[1]: b c"), "{text}");
+        }
+    }
+
+    #[test]
+    fn bold_text_gets_no_marks() {
+        let text = html_to_text("<p><b>Sale</b> ends <strong>today, Kim</strong>.</p>");
+        assert_eq!(text, "Sale ends today, Kim.\n");
+    }
+
+    /// These made html2text 0.15 panic.
+    #[test]
+    fn odd_table_spans_dont_crash() {
+        for span in ["rowspan=0", "colspan=0", "colspan=18446744073709551615", "rowspan=18446744073709551615"] {
+            let html = format!("<table><tr><td {span}>one</td><td>two</td></tr><tr><td>three</td></tr></table>");
+            assert!(signature_text(&html).contains("three"), "{span}");
+            assert!(html_to_text(&html).contains("three"), "{span}");
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ native-tls = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls", "hostname"] }
 mail-parser = "0.11"
-html2text = "0.15"
+html2text = "0.17.5"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 directories = "6"
 ureq = "2.12"
