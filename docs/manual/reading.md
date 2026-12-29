@@ -68,7 +68,7 @@ Search uses Gmail's syntax, so if you know Gmail's you know NightPost's. Words y
 | `-word` | mail without the word (`-from:anna`, `-(a b)` work too) |
 | `invoice OR receipt` | either word (`OR` in capitals); `{invoice receipt}` is the same |
 | `( )` | a group: `from:anna (invoice OR receipt)` |
-| `from:anna` | mail from Anna (`from:"Anna Smith"` for a full name) |
+| `from:anna` | mail from Anna (`from:"Anna Smith"` for a full name; a whole address, `from:anna@example.com`, finds only that address) |
 | `to:sam@example.com` | mail to (or copied to) that address; `cc:` too |
 | `subject:invoice` | "invoice" in the subject; `subject:(tax return)` for both words |
 | `filename:pdf` | attachments with "pdf" in their name |

@@ -7,6 +7,8 @@
 //! joined into one FTS5 match, which both narrows the list quickly and
 //! ranks it (`HITS`, `RANK`). Everything else becomes SQL; words inside it
 //! (under `-`, or in an `OR` with a flag) become a subquery on the index.
+//! A whole address (`from:bob@example.com`) does both: the index splits
+//! addresses into words, so it narrows, then SQL checks the exact address.
 //! Values always go in as `?` arguments, never into the SQL text.
 
 use super::super::*;
@@ -56,7 +58,11 @@ impl Store {
         for node in all {
             if let Some(m) = words_only(node) {
                 fts.push(m);
-            } else if let Some(p) = self.condition(node, args) {
+                if !has_address(node) {
+                    continue;
+                }
+            }
+            if let Some(p) = self.condition(node, args) {
                 sql.push_str(&format!(" AND ({p}) "));
             }
         }
@@ -88,7 +94,16 @@ impl Store {
 
     fn term_condition(&self, term: &Term, node: &Node, args: &mut Vec<Box<dyn rusqlite::ToSql>>) -> Option<String> {
         Some(match term {
-            Term::Words { .. } => {
+            Term::Words { field, text, .. } => {
+                if let Some(address) = whole_address(*field, text) {
+                    if *field == Some(Field::From) {
+                        args.push(Box::new(address));
+                        return Some("lower(m.from_email) = ?".into());
+                    }
+                    args.push(Box::new(address.clone()));
+                    args.push(Box::new(address));
+                    return Some(format!("{} OR {}", address_in("m.to_json"), address_in("m.cc_json")));
+                }
                 args.push(Box::new(words_only(node)?));
                 "m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)".into()
             }
@@ -145,6 +160,37 @@ impl Store {
             }
         })
     }
+}
+
+/// `text`, in lower case, if it's a whole address in a field that holds
+/// addresses. Part of one (`bob@`, `example.com`, `bob@exam`) isn't, and is
+/// searched as words, so results still come while it's being typed.
+fn whole_address(field: Option<Field>, text: &str) -> Option<String> {
+    if !matches!(field, Some(Field::From | Field::To | Field::Cc)) || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let (name, domain) = text.split_once('@')?;
+    let (host, ending) = domain.rsplit_once('.')?;
+    // SQLite's lower() only folds ASCII, so do the same here.
+    (!name.is_empty() && !host.is_empty() && ending.chars().count() >= 2 && !domain.contains('@')).then(|| text.to_ascii_lowercase())
+}
+
+/// Whether any of `node`'s words are a whole address.
+fn has_address(node: &Node) -> bool {
+    match node {
+        Node::And(all) | Node::Or(all) => all.iter().any(has_address),
+        Node::Not(n) => has_address(n),
+        Node::Term(Term::Words { field, text, .. }) => whole_address(*field, text).is_some(),
+        Node::Term(_) => false,
+    }
+}
+
+/// SQL for "one of the people in `column` (a JSON list) has the address `?`".
+fn address_in(column: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM json_tree(CASE WHEN json_valid({column}) THEN {column} ELSE '[]' END) a
+          WHERE a.key = 'email' AND a.type = 'text' AND lower(a.atom) = ?)"
+    )
 }
 
 /// `node` as an FTS5 match expression, if it's made only of words joined

@@ -108,6 +108,47 @@ fn finds_recipients_and_attachment_names() {
     assert_eq!(subjects(&s, "subject:numb"), ["Numbers"]);
 }
 
+/// A whole address finds that address only. The index splits addresses
+/// into words, so `bob@example.com` also found `alice.bob@example.com`.
+#[test]
+fn a_whole_address_is_matched_exactly() {
+    let s = tmp();
+    let f = folder(&s, "Tests", FolderRole::Other);
+    let people = ["bob@numbat.invalid", "alice.bob@numbat.invalid", "bob@numbat.invalid.example"];
+    for (i, who) in people.iter().enumerate() {
+        let i = i as u32;
+        for (uid, field) in [(i + 1, "from"), (i + 11, "to"), (i + 21, "cc")] {
+            let id = mail(&s, f, uid, &format!("{field} {i}"), "numbats", 1);
+            let list = serde_json::to_string(&[Contact { name: "Bob".into(), email: who.to_string() }]).unwrap();
+            let (column, value) = match field {
+                "from" => ("from_email", who.to_string()),
+                "to" => ("to_json", list),
+                _ => ("cc_json", list),
+            };
+            s.conn.execute(&format!("UPDATE messages SET {column}=?2 WHERE id=?1"), params![id, value]).unwrap();
+        }
+    }
+    let found = |q: &str| {
+        let mut all = subjects(&s, q);
+        all.sort();
+        all
+    };
+    assert_eq!(found("from:bob@numbat.invalid"), ["from 0"]);
+    assert_eq!(found("from:BOB@Numbat.invalid"), ["from 0"]);
+    assert_eq!(found("from:\"bob@numbat.invalid\""), ["from 0"]);
+    assert_eq!(found("to:bob@numbat.invalid"), ["cc 0", "to 0"]);
+    // In an OR, beside other words, and left out with "-".
+    assert_eq!(found("from:bob@numbat.invalid OR from:alice.bob@numbat.invalid"), ["from 0", "from 1"]);
+    assert_eq!(found("from:bob@numbat.invalid is:read numbats"), ["from 0"]);
+    assert_eq!(found("subject:from -from:bob@numbat.invalid numbats"), ["from 1", "from 2"]);
+    // Part of an address, still being typed, matches as words do.
+    assert_eq!(found("from:bob@numbat").len(), 3);
+    assert_eq!(found("from:numbat.invalid").len(), 3);
+    // A list of people that isn't JSON is skipped, not an error.
+    s.conn.execute("UPDATE messages SET to_json='bob@numbat.invalid' WHERE subject='to 0'", []).unwrap();
+    assert_eq!(found("to:bob@numbat.invalid"), ["cc 0"]);
+}
+
 /// Searching everywhere leaves out Trash and Spam unless asked.
 #[test]
 fn leaves_out_trash_and_spam_unless_asked() {
@@ -335,7 +376,7 @@ fn searches_many_messages_quickly() {
     }
     s.conn.execute_batch("COMMIT").unwrap();
     eprintln!("saved {N} messages in {:.1} s", started.elapsed().as_secs_f64());
-    for q in ["invoice", "inv", "dinner flight", "from:robin", "subject:contract", "zzzz", "lorem", "invoice is:unread", "lorem has:attachment", "\"see you at the dinner\"", "invoice OR receipt -flight", "report older_than:1y", "label:tests photos", "larger:1M"] {
+    for q in ["invoice", "inv", "dinner flight", "from:robin", "subject:contract", "zzzz", "lorem", "invoice is:unread", "lorem has:attachment", "\"see you at the dinner\"", "invoice OR receipt -flight", "report older_than:1y", "label:tests photos", "larger:1M", "from:robin@sender.invalid", "to:kim@reader.invalid", "lorem -to:kim@reader.invalid"] {
         let started = std::time::Instant::now();
         let n = s.threads(&MailboxView::Everything, q, 500).unwrap().len();
         let took = started.elapsed();

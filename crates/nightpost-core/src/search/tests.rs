@@ -192,10 +192,13 @@ fn gmail_form() {
 fn imap_form() {
     let imap = |q: &str| Query::parse_at(q, now()).imap_search().criteria;
     assert_eq!(imap(""), "ALL");
-    assert_eq!(imap("invoice"), "TEXT \"invoice\"");
+    let anywhere = |w: &str| format!("OR FROM {w} OR TO {w} OR CC {w} OR SUBJECT {w} BODY {w}");
+    // Never TEXT, which reads every header: see `imap_term`.
+    assert_eq!(imap("invoice"), anywhere("\"invoice\""));
+    assert_eq!(imap("-invoice"), format!("NOT {}", anywhere("\"invoice\"")));
     assert_eq!(imap("from:anna subject:\"tax return\""), "(FROM \"anna\" SUBJECT \"tax return\")");
     assert_eq!(imap("to:kim"), "OR TO \"kim\" CC \"kim\"");
-    assert_eq!(imap("a OR b OR c"), "OR TEXT \"a\" OR TEXT \"b\" TEXT \"c\"");
+    assert_eq!(imap("a OR b OR c"), format!("OR {} OR {} {}", anywhere("\"a\""), anywhere("\"b\""), anywhere("\"c\"")));
     assert_eq!(imap("is:unread -is:starred"), "(UNSEEN NOT FLAGGED)");
     assert_eq!(imap("has:attachment label:x filename:pdf is:pinned"), "ALL");
     assert_eq!(imap("larger:2k smaller:5k"), "(LARGER 2048 SMALLER 5120)");
@@ -204,5 +207,5 @@ fn imap_form() {
     // Nothing typed can end the command or start another.
     let sneaky = Query::parse_at("\"x\r\nA1 DELETE INBOX\" \\", now()).imap_search().criteria;
     assert!(!sneaky.contains(['\r', '\n']), "{sneaky}");
-    assert_eq!(sneaky, "TEXT \"xA1 DELETE INBOX\"");
+    assert_eq!(sneaky, anywhere("\"xA1 DELETE INBOX\""));
 }

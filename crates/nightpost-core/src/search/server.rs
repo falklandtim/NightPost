@@ -196,7 +196,9 @@ fn imap_term(t: &Term) -> Option<String> {
         Term::Words { field, text, .. } => {
             let s = imap_string(text);
             match field {
-                None => format!("TEXT {s}"),
+                // Not TEXT: that also reads Received lines and Message-IDs,
+                // so a host's name would match nearly all of its mail.
+                None => format!("OR FROM {s} OR TO {s} OR CC {s} OR SUBJECT {s} BODY {s}"),
                 Some(Field::From) => format!("FROM {s}"),
                 Some(Field::To) => format!("OR TO {s} CC {s}"),
                 Some(Field::Cc) => format!("CC {s}"),
