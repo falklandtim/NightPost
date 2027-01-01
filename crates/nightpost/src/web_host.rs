@@ -106,6 +106,27 @@ pub fn on_gtk_thread(f: impl FnOnce() + Send + 'static) -> bool {
     true
 }
 
+/// Linux: hold a view outside this module (printing's) to its own page.
+/// GTK thread only.
+#[cfg(target_os = "linux")]
+pub(crate) fn first_load_only(view: &webkit6::WebView) {
+    imp::first_load_only(view);
+}
+
+/// Linux: leave from the main window to bring one GTK window to the front,
+/// for [`activate`]. Ask on the main window's thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn activation_token() -> Option<String> {
+    activation::token()
+}
+
+/// Linux: bring a shown window to the front with a token from
+/// [`activation_token`]. GTK thread only.
+#[cfg(target_os = "linux")]
+pub(crate) fn activate(window: &webkit6::gtk::Window, token: &str) {
+    activation::activate_gtk(window, token);
+}
+
 /// A web window's rule for where its page may go: its own page (the first
 /// load, `about:blank`, since pages are loaded as HTML) and nothing after.
 /// Links in the composer are for the email, not for following, and a
@@ -368,6 +389,28 @@ mod imp {
         }
         let webview = WebView::builder().user_content_manager(&content).build();
         // Its own page, then nowhere (super::FirstLoadOnly); new windows never.
+        first_load_only(&webview);
+        let (r, g, b) = spec.background;
+        webview.set_background_color(&gdk::RGBA::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0));
+        spell_check(&webview);
+        webview.load_html(&spec.html, None);
+
+        let window = gtk::Window::new();
+        window.set_title(Some(&spec.title));
+        window.set_default_size(spec.width as i32, spec.height as i32);
+        window.set_child(Some(&webview));
+        window.connect_close_request(move |_| {
+            events::push(HostEvent::CloseRequested(id));
+            glib::Propagation::Stop
+        });
+        present(&window, token);
+        log::info!("web window {id}: realized={} visible={} mapped={}", window.is_realized(), window.is_visible(), window.is_mapped());
+        WINS.with(|w| w.borrow_mut().insert(id, Win { window, webview }));
+        Ok(())
+    }
+
+    /// Hold a view to its own page ([`super::FirstLoadOnly`]).
+    pub(super) fn first_load_only(webview: &WebView) {
         let rule = super::FirstLoadOnly::default();
         webview.connect_decide_policy(move |_, decision, kind| {
             let allow = match kind {
@@ -386,23 +429,6 @@ mod imp {
             }
             !allow
         });
-        let (r, g, b) = spec.background;
-        webview.set_background_color(&gdk::RGBA::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0));
-        spell_check(&webview);
-        webview.load_html(&spec.html, None);
-
-        let window = gtk::Window::new();
-        window.set_title(Some(&spec.title));
-        window.set_default_size(spec.width as i32, spec.height as i32);
-        window.set_child(Some(&webview));
-        window.connect_close_request(move |_| {
-            events::push(HostEvent::CloseRequested(id));
-            glib::Propagation::Stop
-        });
-        present(&window, token);
-        log::info!("web window {id}: realized={} visible={} mapped={}", window.is_realized(), window.is_visible(), window.is_mapped());
-        WINS.with(|w| w.borrow_mut().insert(id, Win { window, webview }));
-        Ok(())
     }
 
     /// Show a window and bring it to the front with the main window's

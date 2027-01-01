@@ -113,6 +113,14 @@ Files that could harm your computer ask first, with **Open Anyway** or **Cancel*
 
 Right-click an attachment for **Save to Downloads** (it never overwrites a file already there) or **Save As…**.
 
+## Printing
+
+Open a conversation and press ⌘P, or choose **File → Print…**. Your system's print dialog opens, where you can also save a PDF.
+
+The whole conversation prints, newest first, in black on white whatever your theme, with the subject at the top and who wrote each message, to whom and when. Colours and pictures in an email print as the email has them. Web pictures print only if they're showing on screen, so press **Load images** first if you want them.
+
+Earlier messages quoted under a reply are left out when the conversation has more than one message, since those messages normally print themselves. A single email prints whole, quotes included.
+
 ## Sender photos and logos
 
 Beside each email you'll see one of:

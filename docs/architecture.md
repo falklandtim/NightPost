@@ -21,6 +21,7 @@ nightpost (binary)
 ├── composer.rs        compose / reply / forward windows
 ├── web_host.rs        native windows holding a web page (the formatted composer)
 ├── mail_view.rs       HTML email in the reading pane (WebKit / WebKitGTK)
+├── print.rs           Printing: a page of its own, then the system's dialog
 ├── mac_web.rs         macOS: WKWebView set up for those two (messages, links, background)
 ├── prefs.rs, onboarding.rs, avatars.rs, contacts.rs, attachments.rs, …
 └── uses nightpost-core
@@ -143,6 +144,7 @@ Colours come from the theme (`style::Colors`, built from a Mailspring-style pale
 
 ### Web views
 
+- **Printing** (`print.rs`): a separate page, loaded in a web view that's never seen. Each email goes in a shadow root, not a frame, since WebKit can't split a frame across pages. The Content Security Policy is the reading pane's. The dialog is a sheet on the Mac; on Linux it's GTK's own window, run on the GTK thread.
 - **HTML email** (`mail_view.rs`): one page per conversation, each email body in a sandboxed `<iframe>` under a strict Content Security Policy. The page's own small script sizes frames, recolours emails for dark themes, forwards shortcut keys and draws the attachment menu. Clicks come back as `nightpost://` links.
   - On the Mac it's a native WebKit view laid over the reading pane.
   - On Linux an egui window can't hold a web view on Wayland, so WebKitGTK 6.0 draws the page in a GTK 4 window that's never shown. The app shows it as a picture and maps clicks to a list of targets (links, folds, attachments).

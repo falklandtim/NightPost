@@ -266,6 +266,21 @@ impl NightPostApp {
         });
     }
 
+    /// Print the open conversation. Pictures show as they do on screen:
+    /// remote ones only if they're loaded there.
+    pub(super) fn print_open(&mut self) {
+        let Some(open) = self.open.as_ref() else { return };
+        let Some(newest) = open.messages.last() else { return };
+        let remote = self.load_images || self.remote_images.contains(&(open.account_id, open.thread_key.clone()));
+        let inline = &self.inline_pictures;
+        let nonce = nightpost_core::mail_html::nonce();
+        let html = crate::print::document(&crate::print::Page { messages: &open.messages, remote_images: remote, nonce: &nonce, pictures: &|id| inline.get(&id).and_then(Option::as_ref) });
+        if let Err(e) = crate::print::print(html, &crate::print::title(&newest.subject)) {
+            log::warn!("print: {e:#}");
+            self.toast(format!("Couldn't print: {e}"), true);
+        }
+    }
+
     /// Start "Sign in with Google" (one at a time).
     pub(super) fn google_sign_in(&mut self, target: Option<AccountId>) {
         if self.google.is_some() {

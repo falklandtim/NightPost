@@ -1,6 +1,6 @@
 # What Mailspring teaches us: search, and a proper menu bar
 
-A plan, written 2026-12-19. Tim's decisions are at the end (2026-12-30). M1 to M4, S1 and S2 are built (M3 run on
+A plan, written 2026-12-19. Tim's decisions are at the end (2026-12-30). M1 to M5, S1 and S2 are built (M3 run on
 Fedora KDE, not yet on Omarchy);
 the rest isn't yet.
 

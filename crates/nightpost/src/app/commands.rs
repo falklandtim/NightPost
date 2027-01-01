@@ -57,6 +57,8 @@ pub(super) enum Command {
     SelectStarred,
     /// Save the open conversation's newest email as a `.eml` file.
     SaveAs,
+    /// Print the open conversation, through the system's print dialog.
+    Print,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -173,6 +175,7 @@ pub(super) const SHORTCUTS: &[Shortcut] = &[
     key(Group::Act, Command::Trash, &[Press::Type("#"), Press::Plain(Key::Delete), Press::Plain(Key::Backspace)], "Move to Trash"),
     key(Group::Act, Command::Spam, &[Press::Type("!")], "Report spam"),
     key(Group::Act, Command::Undo, &[Press::Cmd(Key::Z)], "Undo"),
+    key(Group::Act, Command::Print, &[Press::Cmd(Key::P)], "Print"),
     key(Group::Around, Command::Next, &[Press::Type("j"), Press::Plain(Key::ArrowDown)], "Next conversation"),
     key(Group::Around, Command::Previous, &[Press::Type("k"), Press::Plain(Key::ArrowUp)], "Previous conversation"),
     key(Group::Around, Command::SelectAll, &[Press::Cmd(Key::A)], "Select all"),
@@ -261,7 +264,7 @@ use Entry::{Clipboard, Do, InboxTabs, Line, Sub};
 
 /// The menus, left to right. The Mac adds its own app and Window menus.
 pub(super) const MENUS: &[Menu] = &[
-    Menu { title: "File", entries: &[Do(Command::NewMessage), Line, Do(Command::SyncNow), Do(Command::SyncActivity), Line, Do(Command::SaveAs), Line, Do(Command::CloseWindow)] },
+    Menu { title: "File", entries: &[Do(Command::NewMessage), Line, Do(Command::SyncNow), Do(Command::SyncActivity), Line, Do(Command::SaveAs), Do(Command::Print), Line, Do(Command::CloseWindow)] },
     Menu {
         title: "Edit",
         entries: &[Do(Command::Undo), Line, Clipboard, Do(Command::SelectAll), Sub("Select", &[Do(Command::SelectUnread), Do(Command::SelectRead), Do(Command::SelectStarred)]), Line, Do(Command::MarkAllRead), Line, Do(Command::Search)],
@@ -395,6 +398,7 @@ impl Command {
             Command::SelectRead => "Read",
             Command::SelectStarred => "Starred",
             Command::SaveAs => "Save As…",
+            Command::Print => "Print…",
             Command::ZoomIn => "Zoom In",
             Command::ZoomOut => "Zoom Out",
             Command::ActualSize => "Actual Size",
@@ -501,7 +505,7 @@ impl NightPostApp {
             Command::SyncNow => !self.syncing,
             Command::MarkAllRead => self.rows.iter().any(|r| r.t.unread),
             Command::Unsnooze => self.open.as_ref().is_some_and(|o| o.snoozed_until.is_some()),
-            Command::ShowOriginal | Command::SaveAs => self.open.is_some(),
+            Command::ShowOriginal | Command::SaveAs | Command::Print => self.open.is_some(),
             Command::SenderMail => self.open_sender().is_some(),
             _ => true,
         }
@@ -559,6 +563,7 @@ impl NightPostApp {
             Command::Unsnooze => self.act_unsnooze(),
             Command::ShowOriginal => self.show_original(),
             Command::SaveAs => self.save_original_as(),
+            Command::Print => self.print_open(),
             Command::SelectUnread => self.select_where("unread", |t| t.unread),
             Command::SelectRead => self.select_where("read", |t| !t.unread),
             Command::SelectStarred => self.select_where("starred", |t| t.starred),
@@ -626,8 +631,9 @@ mod tests {
         for state in ["nothing open", "one open", "several selected"] {
             let mut h = harness(theme::MOONLIT_LIGHT);
             for command in SHORTCUTS.iter().map(|s| s.command).chain(menu_commands()) {
-                // With one open it asks where to save, which waits for an answer.
-                if command == Command::SaveAs && state == "one open" {
+                // With one open these ask where to save or how to print, and
+                // wait for an answer.
+                if matches!(command, Command::SaveAs | Command::Print) && state == "one open" {
                     continue;
                 }
                 egui::Popup::close_all(&h.ctx);

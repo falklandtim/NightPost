@@ -396,7 +396,9 @@ impl Composer {
             self.signature = sigs.default_for(self.account_id).cloned();
         }
         if self.web == WebMode::Untried {
-            self.web = if crate::web_host::available() {
+            // Tests use the built-in editor: on Linux one that starts GTK
+            // would otherwise change the composer under all the others.
+            self.web = if crate::web_host::available() && !cfg!(test) {
                 match self.open_web(accounts, col, sigs) {
                     Ok(()) => WebMode::Open,
                     Err(e) => {

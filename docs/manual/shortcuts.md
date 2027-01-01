@@ -6,7 +6,7 @@ Press `?` in NightPost to see this list; it's also in Preferences → Shortcuts.
 
 The menus have nearly everything NightPost can do. On the Mac they're in the menu bar; on Linux they're behind the **☰** button at the left of the toolbar (F10 opens it):
 
-- **File**: write a message, sync now, Sync Activity, **Save As…** (the open conversation's newest email as a `.eml` file), close Preferences or a message window. On Linux, Preferences, Add Account and Quit too.
+- **File**: write a message, sync now, Sync Activity, **Save As…** (the open conversation's newest email as a `.eml` file), **Print…**, close Preferences or a message window. On Linux, Preferences, Add Account and Quit too.
 - **Edit**: undo, cut, copy and paste (Mac), select all, or just the unread, read or starred conversations, mark all as read, search.
 - **View**: go to a mailbox, choose an Inbox tab or a filter, move between conversations, hide the sidebar, make everything bigger or smaller.
 - **Message**: reply, forward, archive, move, label, snooze, star, pin, and the rest.
@@ -28,6 +28,7 @@ Items that can't act now are grey: Reply needs an open conversation, and Label�
 | `b` or `h` | Snooze |
 | `s` | Star or unstar |
 | `u` | Mark unread |
+| ⌘ P | Print the open conversation |
 | `p` | Pin to top, or unpin |
 | `v` | Move to a folder (type its name, ↑ ↓, Return) |
 | `l` | Label, on Gmail (type its name, ↑ ↓, Return) |
